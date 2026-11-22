@@ -50,6 +50,15 @@ All notable changes to this project are documented here. The format follows
   history pruning are isolated so a history failure cannot skip the
   privacy-critical snapshot delete, and expired rows are deleted through a new
   `created_at` index in bounded chunks.
+- `/log string` values and imported UI-string overrides are now capped at 256
+  characters, Discord's limit for embed titles and field names (`bot.credit`
+  keeps the 2048-character footer limit). A longer value
+  used to be stored successfully and then made `buildEmbed` throw on the next
+  event, which the dispatcher caught and logged, so every event for that guild
+  was silently dropped. `buildEmbed` also truncates the title and field names
+  defensively, so existing over-long rows no longer take the guild offline.
+  Truncation never splits a surrogate pair or grapheme cluster, so the embed
+  still serializes to valid JSON when an emoji straddles the limit.
 - Slack app-level tokens (`xapp-…`) are now stripped by the always-on token
   redaction alongside `xox[baprs]-` bot, user, and refresh tokens. The matcher
   only covered the `xox` family, so an app-level token pasted into a logged

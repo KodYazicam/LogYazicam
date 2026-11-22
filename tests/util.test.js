@@ -11,7 +11,11 @@ const {
   inQuietHours,
   hasConfigPermission,
   buildEmbed,
+  embedToPlain,
 } = require("../src/util");
+
+// Unpaired high or low surrogate: invalid JSON and rejected by Discord.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 test("code and truncate handle null, backticks, and long values", () => {
   assert.equal(code("a`b"), "`a'b`");
@@ -19,6 +23,38 @@ test("code and truncate handle null, backticks, and long values", () => {
   assert.equal(truncate(null), "—");
   assert.equal(truncate("abcdef", 5), "abcd…");
   assert.equal(truncate("abcde", 5), "abcde");
+});
+
+test("truncate stays within the UTF-16 limit at every boundary", () => {
+  const exact = "x".repeat(256);
+  assert.equal(truncate(exact, 256), exact);
+
+  const plusOne = truncate("x".repeat(257), 256);
+  assert.equal(plusOne.length, 256);
+  assert.equal(plusOne, `${"x".repeat(255)}…`);
+
+  // 254 ASCII + emoji (2 units) + y: cutting at 255 would split the pair.
+  const boundary = truncate(`${"x".repeat(254)}😀y`, 256);
+  assert.equal(boundary, `${"x".repeat(254)}…`);
+  assert.ok(boundary.length <= 256);
+  assert.ok(!LONE_SURROGATE.test(boundary));
+
+  const multiple = truncate(`${"y".repeat(250)}😀😀😀z`, 256);
+  assert.equal(multiple, `${"y".repeat(250)}😀😀…`);
+  assert.ok(multiple.length <= 256);
+  assert.ok(!LONE_SURROGATE.test(multiple));
+
+  // Degenerate caps must still return a bounded string.
+  assert.equal(truncate("😀", 1), "…");
+  assert.equal(truncate("ab", 0), "");
+});
+
+test("embedToPlain truncates without splitting an emoji at the boundary", () => {
+  const title = `${"x".repeat(1896)}😀y`;
+  const text = embedToPlain({ title });
+  assert.ok(text.length <= 1900);
+  assert.ok(text.endsWith("…"));
+  assert.ok(!LONE_SURROGATE.test(text));
 });
 
 test("userTag, channelTag, and diff normalize missing and changed values", () => {

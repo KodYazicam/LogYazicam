@@ -1163,6 +1163,27 @@ test("fields, string, color, mention, languages, watch, and events commands work
   await runCommand(h, { sub: "string", strings: { key: "welcome", value: "Hello" } });
   assert.equal(h.extra.strings.welcome, "Hello");
 
+  await runCommand(h, { sub: "string", strings: { key: "welcome", value: "z".repeat(256) } });
+  assert.equal(h.extra.strings.welcome, "z".repeat(256));
+
+  const tooLong = await runCommand(h, {
+    sub: "string",
+    strings: { key: "welcome", value: "x".repeat(257) },
+  });
+  assert.match(tooLong.content, /at most 256/);
+  assert.equal(h.extra.strings.welcome, "z".repeat(256));
+
+  // `bot.credit` is a footer, so it keeps Discord's 2048-character limit.
+  await runCommand(h, { sub: "string", strings: { key: "bot.credit", value: "c".repeat(2048) } });
+  assert.equal(h.extra.strings["bot.credit"], "c".repeat(2048));
+
+  const creditTooLong = await runCommand(h, {
+    sub: "string",
+    strings: { key: "bot.credit", value: "c".repeat(2049) },
+  });
+  assert.match(creditTooLong.content, /at most 2048/);
+  assert.equal(h.extra.strings["bot.credit"], "c".repeat(2048));
+
   await runCommand(h, { sub: "color", strings: { slot: "delete", hex: "#00ff00" } });
   assert.equal(h.extra.colors.delete, 0x00ff00);
 

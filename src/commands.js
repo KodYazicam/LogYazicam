@@ -6,7 +6,7 @@ const {
 } = require("discord.js");
 const { EVENTS, GROUPS, byKey } = require("./catalog");
 const { LOCALES, t } = require("./locales");
-const { buildEmbed, parseHexColor } = require("./util");
+const { FOOTER_STRING_MAX, uiStringMax, buildEmbed, parseHexColor } = require("./util");
 const { EVENT_FLAGS } = require("./redact");
 
 const MAX_HISTORY_LIMIT = 500;
@@ -546,7 +546,13 @@ function data(config = {}) {
         .setName("string")
         .setDescription("Override one UI string")
         .addStringOption((o) => o.setName("key").setDescription("e.g. event.messageDelete").setRequired(true))
-        .addStringOption((o) => o.setName("value").setDescription("Replacement text ({vars} ok)").setRequired(true)),
+        .addStringOption((o) =>
+          o
+            .setName("value")
+            .setDescription("Replacement text ({vars} ok)")
+            .setRequired(true)
+            .setMaxLength(FOOTER_STRING_MAX),
+        ),
     )
     .addSubcommand((s) =>
       s
@@ -1282,6 +1288,13 @@ async function execute(interaction, { db, dispatch, processCfg }) {
   if (sub === "string") {
     const key = interaction.options.getString("key", true);
     const value = interaction.options.getString("value", true);
+    const max = uiStringMax(key);
+    if (value.length > max) {
+      return interaction.reply({
+        content: t(locale, "cmd.string_too_long", { max }),
+        ephemeral: true,
+      });
+    }
     const row = db.ensureGuild(interaction.guildId);
     const extra = db.extraOf(row);
     extra.strings = extra.strings || {};

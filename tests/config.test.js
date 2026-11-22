@@ -6,7 +6,7 @@ const path = require("path");
 const { openDb } = require("../src/db");
 const { loadEnvFile, processConfig, applyConfig, mergeGuild } = require("../src/config");
 const { COLORS } = require("../src/catalog");
-const { buildEmbed } = require("../src/util");
+const { EMBED_STRING_MAX, buildEmbed } = require("../src/util");
 
 function withDb(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "logyazicam-config-"));
@@ -388,4 +388,78 @@ test("buildEmbed prefers a per-event color over the slot color", () => {
 
   assert.equal(buildEmbed(cfg, "messageDelete", []).data.color, 0);
   assert.equal(buildEmbed(cfg, "messageDeleteBulk", []).data.color, 0xff0000);
+});
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function embedCfg(overrides = {}) {
+  return {
+    id: "g1",
+    locale: "en",
+    colors: { create: 0xffffff, update: 0xffffff, delete: 0xffffff, voice: 0xffffff, member: 0xffffff, mod: 0xffffff, info: 0xffffff },
+    showTimestamp: false,
+    showCredit: false,
+    embedCompact: false,
+    hiddenFields: {},
+    extra: {},
+    ...overrides,
+  };
+}
+
+test("buildEmbed truncates over-long UI strings to the embed limit", () => {
+  const cfg = embedCfg({
+    extra: {
+      strings: {
+        "event.messageDelete": "T".repeat(300),
+        "field.author": "A".repeat(300),
+      },
+    },
+  });
+
+  const embed = buildEmbed(cfg, "messageDelete", [["field.author", "value"]]);
+
+  assert.equal(embed.data.title.length, EMBED_STRING_MAX);
+  assert.equal(embed.data.fields[0].name.length, EMBED_STRING_MAX);
+  assert.ok(embed.data.title.endsWith("…"));
+});
+
+test("buildEmbed keeps truncated UI strings within limits at emoji boundaries", () => {
+  const cfg = embedCfg({
+    extra: {
+      strings: {
+        "event.messageDelete": `${"t".repeat(254)}😀y`,
+        "field.author": `${"a".repeat(254)}😀y`,
+      },
+    },
+  });
+
+  const embed = buildEmbed(cfg, "messageDelete", [["field.author", `${"v".repeat(1022)}😀z`]], {
+    description: `${"d".repeat(3998)}😀z`,
+  });
+  const field = embed.data.fields[0];
+  const serialized = JSON.stringify(embed.data);
+
+  assert.ok(embed.data.title.length <= EMBED_STRING_MAX);
+  assert.ok(field.name.length <= EMBED_STRING_MAX);
+  assert.ok(field.value.length <= 1024);
+  assert.ok(embed.data.description.length <= 4000);
+  assert.ok(embed.data.title.endsWith("…"));
+  assert.ok(field.name.endsWith("…"));
+  assert.ok(field.value.endsWith("…"));
+  assert.ok(embed.data.description.endsWith("…"));
+  assert.ok(!LONE_SURROGATE.test(serialized));
+  assert.doesNotThrow(() => JSON.parse(serialized));
+});
+
+test("buildEmbed truncates the footer at an emoji boundary", () => {
+  const cfg = embedCfg({
+    embedFooter: `${"f".repeat(30)}😀z`,
+    footerMax: 32,
+  });
+
+  const embed = buildEmbed(cfg, "messageDelete", []);
+
+  assert.ok(embed.data.footer.text.length <= 32);
+  assert.ok(embed.data.footer.text.endsWith("…"));
+  assert.ok(!LONE_SURROGATE.test(JSON.stringify(embed.data)));
 });

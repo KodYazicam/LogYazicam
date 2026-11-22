@@ -1,5 +1,6 @@
 const { byKey, COLORS } = require("./catalog");
 const { LOCALES } = require("./locales");
+const { uiStringMax } = require("./util");
 
 const FORMAT = "logyazicam-config";
 const VERSION = 1;
@@ -338,13 +339,16 @@ function cleanHiddenFields(value) {
   return { value: out, skipped };
 }
 
-function cleanStringMap(value, { maxKey = 128, maxValue = 2000, maxEntries = 500 } = {}) {
+// UI overrides feed embed titles, field names, and the footer credit, so
+// imports apply the same per-key cap as `/log string` instead of the old
+// blanket 2000-character limit.
+function cleanStringMap(value, { maxKey = 128, maxEntries = 500 } = {}) {
   if (!isPlainObject(value)) return { value: undefined, skipped: 1 };
   const out = {};
   let skipped = 0;
   let entries = 0;
   for (const [key, text] of Object.entries(value)) {
-    if (typeof key !== "string" || key.length > maxKey || !validString(text, maxValue)) {
+    if (typeof key !== "string" || key.length > maxKey || !validString(text, uiStringMax(key))) {
       skipped += 1;
       continue;
     }
