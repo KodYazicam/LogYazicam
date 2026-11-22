@@ -28,6 +28,18 @@ All notable changes to this project are documented here. The format follows
   message reached the embed, the plain/HTTP/file sinks, SQLite history, and the
   long-message `.txt` attachment in clear text despite the README promise that
   Slack token shapes are always stripped.
+- `REDACT_MENTIONS` now strips user, role, and channel mentions from
+  user-authored message content (`messageCreate`, `messageUpdate`,
+  `messageDelete`, `messageDeleteBulk`, automod matched content), including
+  mentions Discord had already resolved to `@name` / `#name` in `cleanContent`.
+  The formatter reads the raw message content when mention redaction is enabled,
+  so the embed and the long-message `.txt` attachment no longer keep the
+  mentioned names or IDs. The delete snapshot is stored in the redacted form at
+  `messageCreate` time; rows written by older versions before this change stay
+  as they were and cannot be retroactively cleaned. Bot-generated metadata
+  (channel labels, role-change lists, the `mention_on_delete` role ping) keeps
+  its mention markup. With the flag off, the readable `cleanContent` form is
+  still used.
 - AWS secret access keys and STS session tokens are now stripped by the
   always-on token redaction when they appear as `aws_secret_access_key` /
   `SecretAccessKey` or `aws_session_token` / `SessionToken`. Only access key
