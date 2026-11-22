@@ -99,6 +99,12 @@ All notable changes to this project are documented here. The format follows
   each bucket first (below-minimum events individually, a full burst as its
   counted embed), then delivers or persists the result through the existing
   `pending_deliveries` path.
+- Discord user tokens for accounts with 2FA enabled (`mfa.` followed by 84
+  characters) are now stripped by the always-on token redaction. The matcher
+  only covered the classic three-part shape, so an MFA token pasted into a
+  logged message reached Discord embeds, the plain/HTTP/file sinks, SQLite
+  history, and the long-message `.txt` attachment in clear text even though the
+  README says Discord token shapes cannot be logged unredacted.
 
 ## [2.0.0] - 2026-11-12
 
