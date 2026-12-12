@@ -102,9 +102,39 @@ test("an empty event-specific hiddenFields list does not disable the wildcard", 
   );
 });
 
-test("malformed hiddenFields entries are ignored instead of dropping the embed", () => {
+test("a scalar wildcard hiddenFields value still hides the field", () => {
+  assert.deepEqual(embeddedFieldNames({ "*": "id" }), ["Jump", "Author"]);
+});
+
+test("a scalar event-specific hiddenFields value still hides the field", () => {
+  assert.deepEqual(embeddedFieldNames({ messageDelete: "jump" }), ["ID", "Author"]);
+});
+
+test("scalar wildcard and event-specific hiddenFields values union", () => {
   assert.deepEqual(
-    embeddedFieldNames({ "*": "id", messageDelete: null }),
-    ["ID", "Jump", "Author"],
+    embeddedFieldNames({ "*": "id", messageDelete: "jump" }),
+    ["Author"],
+  );
+});
+
+test("missing, null, and empty hiddenFields hide nothing", () => {
+  assert.deepEqual(embeddedFieldNames(undefined), ["ID", "Jump", "Author"]);
+  assert.deepEqual(embeddedFieldNames(null), ["ID", "Jump", "Author"]);
+  assert.deepEqual(embeddedFieldNames({ "*": null, messageDelete: null }), ["ID", "Jump", "Author"]);
+  assert.deepEqual(embeddedFieldNames({ "*": [], messageDelete: [] }), ["ID", "Jump", "Author"]);
+});
+
+test("non-string malformed hiddenFields fails closed instead of leaking fields", () => {
+  assert.throws(
+    () => embeddedFieldNames({ "*": { id: true } }),
+    /hiddenFields\["\*"\] must be an array of field names/,
+  );
+  assert.throws(
+    () => embeddedFieldNames({ messageDelete: 1 }),
+    /hiddenFields\["messageDelete"\] must be an array of field names/,
+  );
+  assert.throws(
+    () => embeddedFieldNames({ messageDelete: true }),
+    /hiddenFields\["messageDelete"\] must be an array of field names/,
   );
 });

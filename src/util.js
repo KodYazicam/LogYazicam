@@ -57,8 +57,25 @@ function when(ts, timezone = "UTC") {
 
 function hiddenFieldSet(hiddenFields, eventKey) {
   const names = [];
-  for (const value of [hiddenFields?.["*"], hiddenFields?.[eventKey]]) {
-    if (Array.isArray(value)) names.push(...value.map(String));
+  for (const key of ["*", eventKey]) {
+    const value = hiddenFields?.[key];
+    // Missing and null entries mean "nothing configured" for that key.
+    if (value == null) continue;
+    if (Array.isArray(value)) {
+      names.push(...value.map(String));
+      continue;
+    }
+    // A hand-edited extra_json or older tooling can leave a single name as a
+    // scalar. Treat it as a one-element list instead of silently hiding nothing.
+    if (typeof value === "string") {
+      const name = value.trim();
+      if (name) names.push(name);
+      continue;
+    }
+    // Any other shape is ambiguous. hiddenFields is a privacy filter, so fail
+    // closed: throwing skips the embed (see events.js safe()) instead of
+    // rendering fields the operator may have asked to hide.
+    throw new TypeError(`hiddenFields["${key}"] must be an array of field names`);
   }
   return new Set(names);
 }
