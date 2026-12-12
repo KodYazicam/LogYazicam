@@ -41,6 +41,15 @@ All notable changes to this project are documented here. The format follows
   the new invite, so the first join through it was logged as `Unknown` (or the
   vanity fallback) while later joins were attributed correctly. Single-use
   invites Discord deletes before the join still cannot be diffed.
+- Message snapshots now expire on a background sweep instead of only on the
+  next snapshot write. A guild that enabled `SNAPSHOT_ENABLED` and then went
+  quiet used to keep deleted-message text in SQLite past `SNAPSHOT_TTL_MS`
+  indefinitely. The sweep runs at startup and on its own timer (at most once an
+  hour, never less often than the TTL); with `HISTORY_PRUNE_MS=0` it runs
+  snapshot pruning only, so history retention stays startup-only. Snapshot and
+  history pruning are isolated so a history failure cannot skip the
+  privacy-critical snapshot delete, and expired rows are deleted through a new
+  `created_at` index in bounded chunks.
 - Slack app-level tokens (`xapp-…`) are now stripped by the always-on token
   redaction alongside `xox[baprs]-` bot, user, and refresh tokens. The matcher
   only covered the `xox` family, so an app-level token pasted into a logged

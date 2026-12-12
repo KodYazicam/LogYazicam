@@ -9,12 +9,15 @@ const { importGuild, FORMAT, VERSION } = require("../src/configTransfer");
 const {
   DAY_MS,
   MAX_DAYS,
+  MAX_SNAPSHOT_SWEEP_MS,
   normalizeDays,
   cutoffFor,
   guildDays,
   pruneGuild,
   pruneAll,
   pruneSnapshots,
+  historyIntervalMs,
+  snapshotIntervalMs,
 } = require("../src/retention");
 
 function tempDb(t) {
@@ -164,6 +167,73 @@ test("snapshot TTL sweeps old rows even when no new snapshot is written", (t) =>
   assert.equal(db.getSnap.get("stale"), undefined);
   assert.equal(db.getSnap.get("fresh").content, "fresh");
   assert.equal(db.getSnap.get("newest").content, "newest");
+});
+
+test("snapshot sweep cadence is independent of history pruning and never exceeds the TTL", () => {
+  // History keeps its own cadence.
+  assert.equal(historyIntervalMs({ historyPruneMs: 2 * DAY_MS }), 2 * DAY_MS);
+  assert.equal(historyIntervalMs({ historyPruneMs: 0 }), 0);
+  assert.equal(historyIntervalMs({ historyPruneMs: -1 }), 0);
+  assert.equal(historyIntervalMs({}), 0);
+
+  // history > 0 + TTL: shorter of the TTL, one hour, and the history cadence.
+  assert.equal(
+    snapshotIntervalMs({ historyPruneMs: 3600000, snapshotTtlMs: 5 * 60000 }),
+    5 * 60000,
+  );
+  assert.equal(
+    snapshotIntervalMs({ historyPruneMs: 10 * 60000, snapshotTtlMs: 50 * 60000 }),
+    10 * 60000,
+  );
+  assert.equal(
+    snapshotIntervalMs({ historyPruneMs: 2 * DAY_MS, snapshotTtlMs: 50 * 60000 }),
+    50 * 60000,
+  );
+
+  // history = 0 + TTL: snapshot-only sweep at the TTL (capped at one hour).
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 0, snapshotTtlMs: 5 * 60000 }), 5 * 60000);
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 0, snapshotTtlMs: 24 * DAY_MS }), MAX_SNAPSHOT_SWEEP_MS);
+
+  // Both zero: nothing is scheduled.
+  assert.equal(historyIntervalMs({ historyPruneMs: 0, snapshotTtlMs: 0 }), 0);
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 0, snapshotTtlMs: 0 }), 0);
+  assert.equal(snapshotIntervalMs({}), 0);
+
+  // Sub-second TTLs are honored instead of being floored above the TTL.
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 0, snapshotTtlMs: 500 }), 500);
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 250, snapshotTtlMs: 500 }), 250);
+
+  // TTL > 1h: sweep hourly unless a shorter history cadence already runs.
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 0, snapshotTtlMs: 2 * DAY_MS }), MAX_SNAPSHOT_SWEEP_MS);
+  assert.equal(
+    snapshotIntervalMs({ historyPruneMs: 2 * DAY_MS, snapshotTtlMs: 2 * DAY_MS }),
+    MAX_SNAPSHOT_SWEEP_MS,
+  );
+  assert.equal(
+    snapshotIntervalMs({ historyPruneMs: 10 * 60000, snapshotTtlMs: 2 * DAY_MS }),
+    10 * 60000,
+  );
+
+  // Invalid values are ignored rather than producing a busy timer.
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 0, snapshotTtlMs: -5 }), 0);
+  assert.equal(snapshotIntervalMs({ historyPruneMs: 0, snapshotTtlMs: "nope" }), 0);
+});
+
+test("snapshot sweep deletes a large expiry in bounded chunks", (t) => {
+  const db = tempDb(t);
+  if (!db) return;
+  const now = Date.now();
+  const insert = db.raw.prepare(
+    "INSERT INTO snapshots (message_id, guild_id, channel_id, author_id, author_tag, content, attachments, created_at) VALUES (?, 'A', 'c1', 'u1', 'u#1', ?, '', ?)",
+  );
+  const insertMany = db.raw.transaction((count) => {
+    for (let i = 0; i < count; i += 1) insert.run(`m${i}`, `body-${i}`, now - DAY_MS);
+  });
+  insertMany(2500);
+
+  assert.equal(db.pruneSnapshots(DAY_MS / 2, now), 2500);
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM snapshots").get().n, 0);
+  assert.equal(db.pruneSnapshots(DAY_MS / 2, now), 0);
 });
 
 test("pruneGuild returns zero when the guild keeps history forever", (t) => {

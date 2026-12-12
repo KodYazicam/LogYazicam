@@ -13,6 +13,12 @@ const { cacheInvites, refreshInviteCache } = require("./inviteCache");
 const commands = require("./commands");
 const { t, reloadLocales } = require("./locales");
 const { parsePrefix, fakeInteraction, canPrefix, PrefixOptionError } = require("./prefix");
+const {
+  pruneAll,
+  pruneSnapshots,
+  historyIntervalMs,
+  snapshotIntervalMs,
+} = require("./retention");
 
 let env = loadEnvFile();
 let processCfg = processConfig(env);
@@ -58,31 +64,42 @@ const dispatch = createDispatcher({ client, db, processCfg, log, cache });
 // dispatcher itself defers delivery until the client is ready.
 const restoredDeliveries = dispatch.restorePending();
 
-function runRetention(reason) {
+function runHistoryRetention(reason) {
   try {
-    const { pruneAll, pruneSnapshots } = require("./retention");
     const deleted = pruneAll(db, processCfg);
-    const snapshots = pruneSnapshots(db, processCfg);
-    if (deleted > 0 || snapshots > 0) {
-      log.info("retention", reason, `${deleted} history row(s), ${snapshots} snapshot row(s) removed`);
+    if (deleted > 0) {
+      log.info("retention", reason, `${deleted} history row(s) removed`);
     }
   } catch (error) {
-    log.error("retention", reason, error);
+    log.error("retention", `${reason} history prune`, error);
   }
 }
 
-runRetention("startup");
-// Snapshot TTL shares this sweep so old message text still expires when a guild
-// has no new messages to trigger the write-time prune. With HISTORY_PRUNE_MS=0
-// history stays startup-only, but a configured SNAPSHOT_TTL_MS still gets a
-// periodic sweep (capped at one hour).
-const retentionMs = processCfg.historyPruneMs > 0
-  ? processCfg.historyPruneMs
-  : processCfg.snapshotTtlMs > 0
-    ? Math.max(1000, Math.min(processCfg.snapshotTtlMs, 3600000))
-    : 0;
-if (retentionMs > 0) {
-  setInterval(() => runRetention("interval"), retentionMs).unref();
+function runSnapshotRetention(reason) {
+  try {
+    const snapshots = pruneSnapshots(db, processCfg);
+    if (snapshots > 0) {
+      log.info("retention", reason, `${snapshots} snapshot row(s) removed`);
+    }
+  } catch (error) {
+    log.error("retention", `${reason} snapshot prune`, error);
+  }
+}
+
+runHistoryRetention("startup");
+runSnapshotRetention("startup");
+// Snapshot TTL is scheduled independently from history retention: a guild with
+// no new messages must still lose expired text, and HISTORY_PRUNE_MS=0 means
+// history stays startup-only. The snapshot interval is never longer than the
+// configured TTL (and at most one hour), so it may be shorter than the history
+// interval.
+const historyMs = historyIntervalMs(processCfg);
+if (historyMs > 0) {
+  setInterval(() => runHistoryRetention("interval"), historyMs).unref();
+}
+const snapshotMs = snapshotIntervalMs(processCfg);
+if (snapshotMs > 0) {
+  setInterval(() => runSnapshotRetention("interval"), snapshotMs).unref();
 }
 
 if (processCfg.dashboardEnabled) {
