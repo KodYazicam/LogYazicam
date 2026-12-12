@@ -79,6 +79,13 @@ All notable changes to this project are documented here. The format follows
   are tracked until the attempt settles, counted in `queueSize()`, and included
   in the shutdown persist pass, so the next start resumes a copy that did not
   finish. An overflow drop still only removes items that are genuinely waiting.
+  The sink marker is written only after the sink attempt settles, so a row saved
+  mid-send keeps `sinksDone: false` and a restart retries the HTTP sink or
+  mirror instead of treating the item as a completed delivery. If a retryable
+  failure arrives after the shutdown write, the row is refreshed with the new
+  `Retry-After` wait and attempt count, so repeated shutdowns cannot reset the
+  retry budget. `/log status` now reports the dispatcher queue depth including
+  in-flight sends.
 - Queued deliveries now survive a graceful restart. On SIGTERM/SIGINT the
   dispatcher drains for `SHUTDOWN_FLUSH_MS` (default 5000 ms), then persists
   every item still waiting (including a future `retryAt`, retry count, sink

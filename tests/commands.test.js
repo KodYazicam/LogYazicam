@@ -836,6 +836,7 @@ function commandHarness(t, options = {}) {
       return cfg;
     },
     queues: options.queues || new Map(),
+    queueSize: options.queueSize || (() => [...(options.queues || new Map()).values()].reduce((n, q) => n + q.length, 0)),
     metrics: options.metrics || { sent: 0, dropped: 0 },
     ...options.dispatch,
   };
@@ -930,6 +931,7 @@ test("core commands deny unauthorized users and allow owners", async (t) => {
 test("status reports enabled routes, queue depth, metrics, and last error", async (t) => {
   const h = commandHarness(t, {
     queues: new Map([["g1", [1, 2, 3]]]),
+    queueSize: () => 4,
     metrics: { sent: 7, dropped: 2 },
   });
   h.cfg.defaultChannel = "c9";
@@ -942,7 +944,7 @@ test("status reports enabled routes, queue depth, metrics, and last error", asyn
   assert.match(response.content, /tz `UTC`/);
   assert.match(response.content, /<#c9>/);
   assert.match(response.content, new RegExp(`Enabled events: 2/${EVENTS.length}`));
-  assert.match(response.content, /Queue: 3/);
+  assert.match(response.content, /Queue: 4/);
   assert.match(response.content, /sent 7/);
   assert.match(response.content, /dropped 2/);
   assert.match(response.content, /boom/);

@@ -268,12 +268,15 @@ function createDispatcher({ client, db, processCfg, log, cache, deps = {} }) {
   async function flushOne(item) {
     const cfg = guildCfg(item.guildId);
     const sinks = String(processCfg.logSink || "discord").split(",").map((s) => s.trim());
-    // Mirror each event once, before any delivery path. The marker keeps a 429
-    // retry from writing the same sink row twice.
+    // Mirror each event once, before any delivery path. `sinksDone` is persisted
+    // and means the attempt has settled, so a restored row can safely skip it.
+    // `sinksStarted` is local-only and keeps a 429 retry from writing the same
+    // sink row twice while the attempt is still in flight.
     let mirrored = false;
-    if (!item.staff && !item.sinksDone) {
-      item.sinksDone = true;
+    if (!item.staff && !item.sinksDone && !item.sinksStarted) {
+      item.sinksStarted = true;
       const discordSink = sinks.includes("discord");
+      let sinkSettled = true;
       if (sinks.includes("file") || sinks.includes("http")) {
         const { writeFileSink, postHttpSink } = require("./sinks");
         const body = { guildId: item.guildId, eventKey: item.eventKey, summary: item.summary, at: Date.now() };
@@ -289,7 +292,11 @@ function createDispatcher({ client, db, processCfg, log, cache, deps = {} }) {
             } else if (discordSink) {
               // A mirror must never delay Discord delivery, so its result is
               // reported asynchronously. A broken collector still gets a warning.
+              // The attempt is not complete until this callback runs, so a row
+              // persisted mid-flight keeps `sinksDone: false` and is retried.
+              sinkSettled = false;
               postHttpSink(url, body, (error) => {
+                item.sinksDone = true;
                 if (error) log.warn("http sink failed", error.message);
               });
             } else {
@@ -304,6 +311,7 @@ function createDispatcher({ client, db, processCfg, log, cache, deps = {} }) {
           log.warn("sink failed", error.message);
         }
       }
+      if (sinkSettled) item.sinksDone = true;
     }
     const wantHook = !item.staff && (
       item.preferWebhook ||
@@ -381,6 +389,10 @@ function createDispatcher({ client, db, processCfg, log, cache, deps = {} }) {
             item.retries = attempts + 1;
             item.retryAt = at + retry.delayMs;
             q.unshift(item);
+            // A shutdown may already have written this item. Refresh the row so
+            // the restart keeps the Retry-After wait and the attempt count
+            // instead of retrying immediately with a stale retry budget.
+            if (item.persisted) persistItem(item);
           } else {
             metrics.dropped += 1;
             forgetPending(item);
@@ -415,6 +427,18 @@ function createDispatcher({ client, db, processCfg, log, cache, deps = {} }) {
     }
   }
 
+  function persistItem(item) {
+    if (typeof db.savePendingDelivery !== "function" || !item?.id) return false;
+    try {
+      db.savePendingDelivery({ ...item, files: encodeFiles(item.files) });
+      item.persisted = true;
+      return true;
+    } catch (error) {
+      log.error("pending delivery save failed", error.message);
+      return false;
+    }
+  }
+
   function persistPending() {
     if (typeof db.savePendingDelivery !== "function") return 0;
     let saved = 0;
@@ -423,14 +447,7 @@ function createDispatcher({ client, db, processCfg, log, cache, deps = {} }) {
       for (const item of q) items.add(item);
     }
     for (const item of items) {
-      if (!item?.id) continue;
-      try {
-        db.savePendingDelivery({ ...item, files: encodeFiles(item.files) });
-        item.persisted = true;
-        saved += 1;
-      } catch (error) {
-        log.error("pending delivery save failed", error.message);
-      }
+      if (persistItem(item)) saved += 1;
     }
     return saved;
   }

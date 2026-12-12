@@ -1108,7 +1108,9 @@ async function execute(interaction, { db, dispatch, processCfg }) {
         channel: cfg.defaultChannel ? `<#${cfg.defaultChannel}>` : t(cfg.locale, "none"),
         enabled,
         total: EVENTS.length,
-        queue: [...dispatch.queues.values()].reduce((n, q) => n + q.length, 0),
+        queue: typeof dispatch.queueSize === "function"
+          ? dispatch.queueSize()
+          : [...dispatch.queues.values()].reduce((n, q) => n + q.length, 0),
         error: cfg.lastError || t(cfg.locale, "none"),
         sent: String(dispatch.metrics?.sent ?? 0),
         dropped: String(dispatch.metrics?.dropped ?? 0),
