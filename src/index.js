@@ -9,6 +9,7 @@ const { buildIntents } = require("./intents");
 const { createLogger } = require("./logger");
 const { createDispatcher } = require("./dispatcher");
 const { bindEvents } = require("./events");
+const { cacheInvites, refreshInviteCache } = require("./inviteCache");
 const commands = require("./commands");
 const { t, reloadLocales } = require("./locales");
 const { parsePrefix, fakeInteraction, canPrefix, PrefixOptionError } = require("./prefix");
@@ -178,7 +179,7 @@ client.on("messageCreate", async (message) => {
 client.on("guildCreate", (guild) => {
   try {
     dispatch.refreshGuild(guild.id);
-    cacheInvites(guild);
+    cacheGuildInvites(guild);
   } catch (error) {
     reportError(error, "guildCreate");
   }
@@ -227,22 +228,24 @@ function applyPresence() {
   });
 }
 
-async function cacheInvites(guild) {
+function cacheGuildInvites(guild) {
   if (!processCfg.inviteTrack) return;
-  try {
-    const invites = await guild.invites.fetch();
-    for (const inv of invites.values()) {
-      db.upsertInvite.run(guild.id, inv.code, inv.uses || 0, inv.inviter?.id || null);
-    }
-  } catch {
-    log.debug("invite cache skipped", guild.id);
-  }
+  return cacheInvites(guild, { db, log });
 }
+
+// Both events can follow downtime: a fresh session emits "ready", a successful
+// resume emits "shardResume". Refreshing on each is idempotent and closes the
+// gap for invites created while the bot was disconnected.
+client.on("ready", () => {
+  if (processCfg.inviteTrack) refreshInviteCache(client, { db, log });
+});
+client.on("shardResume", () => {
+  if (processCfg.inviteTrack) refreshInviteCache(client, { db, log });
+});
 
 client.once("ready", () => {
   for (const guild of client.guilds.cache.values()) {
     dispatch.refreshGuild(guild.id);
-    cacheInvites(guild);
   }
   // Restored rows are already queued; guild configs are cached now, so the
   // next flush can route them like live traffic.
