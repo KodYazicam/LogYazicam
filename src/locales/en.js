@@ -6,6 +6,7 @@ module.exports = {
   "cmd.invalid_timezone": "Invalid IANA timezone: `{tz}`.",
   "cmd.invalid_hex": "Color must be `#rrggbb`.",
   "cmd.invalid_option": "Invalid option `{name}`.",
+  "cmd.invalid_target": "Unknown {kind}: `{value}`. Use a raw id, a mention, or an exact cached name.",
   "cmd.error": "Error: {error}",
   "cmd.need_channel": "Set a log channel first: `/log channel set`.",
   "cmd.unknown_event": "Unknown event `{key}`.",

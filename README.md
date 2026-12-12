@@ -820,6 +820,8 @@ Prefix uses the **same** execute path as slash. Examples (prefix `!`):
 
 Named `key:value` tokens work in any order, before or after the subcommand. Webhook delivery still needs `/log webhook` (or `!log webhook`) credentials; otherwise the bot logs a warning and uses `channel.send` unless `ALLOW_WEBHOOK_FALLBACK=false`.
 
+Channel and role values accept a raw snowflake, a `<#id>`/`<@&id>` mention, or an exact cached name (with optional `#`/`@`). Names are case-insensitive, including Turkish `İ`/`i`, and text/announcement channels win over a category or forum with the same name. Quote values that contain spaces — `!log mention role:"@Server Admin"` — or leave them unquoted when no shorter cached name exists. Unknown names are rejected (`Unknown channel: …`) instead of being stored as an id; only snowflakes may be uncached.
+
 ### `/log watch`
 
 Allow-list. Empty = every channel. `add` / `remove` / `clear` / `list` a text channel or **category**. If a category is listed, its children match.

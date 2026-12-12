@@ -8,6 +8,7 @@ module.exports = {
   "cmd.invalid_timezone": "Geçersiz IANA saat dilimi: `{tz}`.",
   "cmd.invalid_hex": "Renk `#rrggbb` biçiminde olmalı.",
   "cmd.invalid_option": "Geçersiz seçenek: `{name}`.",
+  "cmd.invalid_target": "Bilinmeyen {kind}: `{value}`. Ham id, mention veya önbellekteki tam adı kullan.",
   "cmd.error": "Hata: {error}",
   "cmd.need_channel": "Önce log kanalı ayarla: `/log channel set`.",
   "cmd.unknown_event": "Bilinmeyen olay `{key}`.",
