@@ -1000,6 +1000,23 @@ test("channel, group, and event on/off commands write routes", async (t) => {
   assert.match(eventOff.content, /\*\*off\*\*/);
 });
 
+test("required channel options reject a missing channel", async (t) => {
+  const h = commandHarness(t);
+
+  for (const overrides of [
+    { group: "channel", sub: "set" },
+    { sub: "setup" },
+    { group: "watch", sub: "add" },
+    { group: "watch", sub: "remove" },
+  ]) {
+    const response = await runCommand(h, overrides);
+    assert.match(response.content, /Invalid option `channel`/);
+  }
+
+  assert.equal(h.calls.setGuild.length, 0);
+  assert.equal(h.calls.setExtra.length, 0);
+});
+
 test("ignore commands add, remove, list, and report an empty list", async (t) => {
   const h = commandHarness(t, {
     ignores: [{ kind: "user", target_id: "u9" }],

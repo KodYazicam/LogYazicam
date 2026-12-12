@@ -1,6 +1,15 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { parsePrefix, fakeInteraction, canPrefix } = require("../src/prefix");
+const { ChannelType } = require("discord.js");
+const {
+  parsePrefix,
+  fakeInteraction,
+  canPrefix,
+  PrefixOptionError,
+} = require("../src/prefix");
+
+const CHANNEL_ID = "123456789012345678";
+const ROLE_ID = "234567890123456789";
 
 test("parsePrefix requires prefix + log", () => {
   assert.equal(parsePrefix("hello", "!"), null);
@@ -13,6 +22,21 @@ test("parsePrefix requires prefix + log", () => {
   assert.equal(parsePrefix("!help", "!"), null);
   assert.deepEqual(parsePrefix("?audit status", "?", "audit"), ["status"]);
   assert.equal(parsePrefix("!log status", "!", "audit"), null);
+});
+
+test("parsePrefix keeps quoted option values together", () => {
+  assert.deepEqual(
+    parsePrefix('!log mention role:"@Server Admin"', "!"),
+    ["mention", "role:@Server Admin"],
+  );
+  assert.deepEqual(
+    parsePrefix("!log set name:footer value:'Built by Ops'", "!"),
+    ["set", "name:footer", "value:Built by Ops"],
+  );
+  assert.deepEqual(
+    parsePrefix('!log set name:footer value:"say \\"hi\\""', "!"),
+    ["set", "name:footer", 'value:say "hi"'],
+  );
 });
 
 function message(overrides = {}) {
@@ -45,17 +69,17 @@ test("prefix options work after the subcommand and keep positional tokens", () =
   assert.equal(set.options.getString("name"), "quiet_days");
   assert.equal(set.options.getString("value"), "mon,tue");
 
-  const group = fake(["group", "on", "name:voice", "channel:#123"]);
+  const group = fake(["group", "on", "name:voice", `channel:#${CHANNEL_ID}`]);
   assert.equal(group.options.getSubcommandGroup(), "group");
   assert.equal(group.options.getSubcommand(), "on");
   assert.equal(group.options.getString("name"), "voice");
-  assert.equal(group.options.getChannel("channel").id, "123");
+  assert.equal(group.options.getChannel("channel").id, CHANNEL_ID);
 
-  const event = fake(["event", "on", "key:messageDelete", "channel:#456"]);
+  const event = fake(["event", "on", "key:messageDelete", `channel:#${CHANNEL_ID}`]);
   assert.equal(event.options.getSubcommandGroup(), "event");
   assert.equal(event.options.getSubcommand(), "on");
   assert.equal(event.options.getString("key"), "messageDelete");
-  assert.equal(event.options.getChannel("channel").id, "456");
+  assert.equal(event.options.getChannel("channel").id, CHANNEL_ID);
 });
 
 test("prefix URL values are not mistaken for new options", () => {
@@ -148,23 +172,235 @@ test("prefix booleans, channels, and roles resolve from options or caches", () =
   assert.equal(enabled.options.getBoolean("disabled"), false);
   assert.equal(enabled.options.getBoolean("missing"), null);
 
-  const channel = { id: "c9", toString: () => "<#c9>" };
-  const role = { id: "r9", name: "Role" };
+  const channel = { id: CHANNEL_ID, toString: () => `<#${CHANNEL_ID}>` };
+  const role = { id: ROLE_ID, name: "Role" };
   const source = message({
     guild: {
-      channels: { cache: new Map([["c9", channel]]) },
-      roles: { cache: new Map([["r9", role]]) },
+      channels: { cache: new Map([[CHANNEL_ID, channel]]) },
+      roles: { cache: new Map([[ROLE_ID, role]]) },
     },
   });
-  const cached = fakeInteraction(source, ["set", "channel:<#c9>", "role:<@&r9>"]);
+  const cached = fakeInteraction(source, [
+    "set",
+    `channel:<#${CHANNEL_ID}>`,
+    `role:<@&${ROLE_ID}>`,
+  ]);
   assert.equal(cached.options.getChannel("channel"), channel);
   assert.equal(cached.options.getRole("role"), role);
-  const fallbackChannel = fake(["set", "channel:#123"]).options.getChannel("channel");
-  assert.equal(fallbackChannel.id, "123");
-  assert.equal(fallbackChannel.toString(), "<#123>");
-  assert.equal(fake(["set", "role:r9"]).options.getRole("role").id, "r9");
+
+  // Raw snowflakes that are not cached yet still reach the command handler.
+  const fallbackChannel = fake(["set", `channel:#${CHANNEL_ID}`]).options.getChannel("channel");
+  assert.equal(fallbackChannel.id, CHANNEL_ID);
+  assert.equal(fallbackChannel.toString(), `<#${CHANNEL_ID}>`);
+  assert.equal(fake(["set", `role:${ROLE_ID}`]).options.getRole("role").id, ROLE_ID);
   assert.equal(fake(["set", "channel:"]).options.getChannel("channel"), null);
   assert.equal(fake(["set"]).options.getRole("role"), null);
+});
+
+test("prefix channel and role names resolve from the guild cache", () => {
+  const channel = { id: "c1", name: "logs", type: ChannelType.GuildText };
+  const role = { id: "r1", name: "R&D" };
+  const source = message({
+    guild: {
+      channels: { cache: new Map([["c1", channel]]) },
+      roles: { cache: new Map([["r1", role]]) },
+    },
+  });
+
+  const event = fakeInteraction(source, [
+    "event",
+    "on",
+    "key:messageDelete",
+    "channel:#logs",
+  ]);
+  assert.equal(event.options.getChannel("channel"), channel);
+
+  const plain = fakeInteraction(source, ["channel", "set", "channel:logs"]);
+  assert.equal(plain.options.getChannel("channel"), channel);
+
+  const upper = fakeInteraction(source, ["event", "on", "channel:#LOGS"]);
+  assert.equal(upper.options.getChannel("channel"), channel);
+
+  const mentioned = fakeInteraction(source, ["mention", "role:@R&D"]);
+  assert.equal(mentioned.options.getRole("role"), role);
+  const bare = fakeInteraction(source, ["mention", "role:R&D"]);
+  assert.equal(bare.options.getRole("role"), role);
+
+  // Unknown names are rejected instead of being stored as synthetic ids.
+  assert.throws(
+    () => fakeInteraction(source, ["set", "channel:#missing"]).options.getChannel("channel"),
+    PrefixOptionError,
+  );
+});
+
+test("prefix multi-word role names resolve fully", () => {
+  const admin = { id: "r-admin", name: "Server Admin" };
+  const team = { id: "r-team", name: "R&D Team" };
+  const source = message({
+    guild: {
+      channels: { cache: new Map() },
+      roles: { cache: new Map([[admin.id, admin], [team.id, team]]) },
+    },
+  });
+
+  const unquoted = fakeInteraction(source, parsePrefix("!log mention role:@Server Admin", "!"));
+  assert.equal(unquoted.options.getRole("role"), admin);
+
+  const quoted = fakeInteraction(
+    source,
+    parsePrefix('!log mention role:"@Server Admin"', "!"),
+  );
+  assert.equal(quoted.options.getRole("role"), admin);
+
+  const ampersand = fakeInteraction(source, parsePrefix("!log mention role:@R&D Team", "!"));
+  assert.equal(ampersand.options.getRole("role"), team);
+});
+
+test("prefix channel names prefer text channels over categories and forums", () => {
+  const category = { id: "cat", name: "logs", type: ChannelType.GuildCategory };
+  const forum = { id: "forum", name: "logs", type: ChannelType.GuildForum };
+  const text = { id: "text", name: "logs", type: ChannelType.GuildText };
+
+  for (const entries of [
+    [["cat", category], ["forum", forum], ["text", text]],
+    [["text", text], ["forum", forum], ["cat", category]],
+  ]) {
+    const source = message({
+      guild: {
+        channels: { cache: new Map(entries) },
+        roles: { cache: new Map() },
+      },
+    });
+    assert.equal(
+      fakeInteraction(source, ["event", "on", "channel:#logs"]).options.getChannel("channel"),
+      text,
+    );
+  }
+});
+
+test("prefix name matching folds Turkish dotted I", () => {
+  const role = { id: "r-tr", name: "İçerik" };
+  const source = message({
+    guild: {
+      channels: { cache: new Map() },
+      roles: { cache: new Map([["r-tr", role]]) },
+    },
+  });
+
+  for (const token of ["@İçerik", "@içerik", "içerik", "@İÇERİK"]) {
+    assert.equal(
+      fakeInteraction(source, ["mention", `role:${token}`]).options.getRole("role"),
+      role,
+      token,
+    );
+  }
+});
+
+test("prefix numeric-looking channel names resolve as names before ids", () => {
+  const numeric = "123456789012345678";
+  const channel = { id: "c-numeric", name: numeric, type: ChannelType.GuildText };
+  const source = message({
+    guild: {
+      channels: { cache: new Map([["c-numeric", channel]]) },
+      roles: { cache: new Map() },
+    },
+  });
+
+  assert.equal(
+    fakeInteraction(source, ["event", "on", `channel:${numeric}`]).options.getChannel("channel"),
+    channel,
+  );
+  assert.equal(
+    fakeInteraction(source, ["event", "on", `channel:#${numeric}`]).options.getChannel("channel"),
+    channel,
+  );
+});
+
+test("prefix unknown names throw instead of storing synthetic ids", () => {
+  const source = message();
+
+  assert.throws(
+    () => fakeInteraction(source, ["event", "on", "channel:#log"]).options.getChannel("channel"),
+    (error) => error instanceof PrefixOptionError
+      && error.code === "PREFIX_INVALID_OPTION"
+      && error.kind === "channel"
+      && error.option === "channel",
+  );
+  assert.throws(
+    () => fakeInteraction(source, ["mention", "role:@Nope"]).options.getRole("role"),
+    (error) => error instanceof PrefixOptionError && error.kind === "role",
+  );
+  assert.throws(
+    () => fakeInteraction(source, ["set", "channel:<#log>"]).options.getChannel("channel"),
+    PrefixOptionError,
+  );
+});
+
+test("prefix role mentions accept <@&id>, <@!id>, and <@id>", () => {
+  const role = { id: ROLE_ID, name: "Role" };
+  const source = message({
+    guild: {
+      channels: { cache: new Map() },
+      roles: { cache: new Map([[ROLE_ID, role]]) },
+    },
+  });
+
+  for (const token of [`<@&${ROLE_ID}>`, `<@!${ROLE_ID}>`, `<@${ROLE_ID}>`]) {
+    assert.equal(
+      fakeInteraction(source, ["mention", `role:${token}`]).options.getRole("role"),
+      role,
+      token,
+    );
+  }
+});
+
+test("prefix raw snowflakes resolve without a cache entry", () => {
+  const source = message();
+
+  const mentioned = fakeInteraction(
+    source,
+    ["set", `channel:<#${CHANNEL_ID}>`],
+  ).options.getChannel("channel");
+  assert.equal(mentioned.id, CHANNEL_ID);
+  assert.equal(mentioned.toString(), `<#${CHANNEL_ID}>`);
+
+  const rawChannel = fakeInteraction(
+    source,
+    ["set", `channel:${CHANNEL_ID}`],
+  ).options.getChannel("channel");
+  assert.equal(rawChannel.id, CHANNEL_ID);
+
+  const rawRole = fakeInteraction(
+    source,
+    ["mention", `role:${ROLE_ID}`],
+  ).options.getRole("role");
+  assert.equal(rawRole.id, ROLE_ID);
+});
+
+test("prefix stripping is consistent for names and misses", () => {
+  const channel = { id: "c1", name: "logs", type: ChannelType.GuildText };
+  const role = { id: "r-at", name: "@R&D" };
+  const source = message({
+    guild: {
+      channels: { cache: new Map([["c1", channel]]) },
+      roles: { cache: new Map([["r-at", role]]) },
+    },
+  });
+
+  assert.equal(
+    fakeInteraction(source, ["event", "on", "channel:##logs"]).options.getChannel("channel"),
+    channel,
+  );
+  assert.throws(
+    () => fakeInteraction(source, ["event", "on", "channel:##missing"]).options.getChannel("channel"),
+    /Unknown channel/,
+  );
+  // The exact name is tried before stripping, so a role literally named @R&D
+  // remains targetable.
+  assert.equal(
+    fakeInteraction(source, ["mention", "role:@R&D"]).options.getRole("role"),
+    role,
+  );
 });
 
 test("prefix reply passes content, files, and no replied-user mention", () => {

@@ -11,7 +11,7 @@ const { createDispatcher } = require("./dispatcher");
 const { bindEvents } = require("./events");
 const commands = require("./commands");
 const { t, reloadLocales } = require("./locales");
-const { parsePrefix, fakeInteraction, canPrefix } = require("./prefix");
+const { parsePrefix, fakeInteraction, canPrefix, PrefixOptionError } = require("./prefix");
 
 let env = loadEnvFile();
 let processCfg = processConfig(env);
@@ -161,7 +161,15 @@ client.on("messageCreate", async (message) => {
       return;
     }
     const fake = fakeInteraction(message, tokens, processCfg.commandName);
-    await commands.execute(fake, { db, dispatch, processCfg });
+    try {
+      await commands.execute(fake, { db, dispatch, processCfg });
+    } catch (error) {
+      if (!(error instanceof PrefixOptionError)) throw error;
+      await message.reply({
+        content: t(cfg.locale, "cmd.invalid_target", { kind: error.kind, value: error.value }),
+        allowedMentions: { repliedUser: false },
+      });
+    }
   } catch (error) {
     reportError(error, "prefix");
   }
