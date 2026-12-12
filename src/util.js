@@ -2,6 +2,47 @@ const { EmbedBuilder } = require("discord.js");
 const { t } = require("./locales");
 const { byKey } = require("./catalog");
 
+/** Discord rejects embed titles and field names longer than 256 characters. */
+const EMBED_STRING_MAX = 256;
+/** Discord accepts up to 2048 characters in an embed footer. */
+const FOOTER_STRING_MAX = 2048;
+
+/**
+ * Per-key cap for `extra.strings` overrides. Everything except the footer
+ * credit feeds an embed title or field name (256); `bot.credit` is a footer.
+ */
+function uiStringMax(key) {
+  return key === "bot.credit" ? FOOTER_STRING_MAX : EMBED_STRING_MAX;
+}
+
+const graphemeSegmenter = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : null;
+
+/**
+ * Largest index <= budget that ends a full grapheme cluster (or code point when
+ * Intl.Segmenter is unavailable), so a slice never splits a surrogate pair.
+ */
+function safeSliceEnd(value, budget) {
+  if (budget <= 0) return 0;
+  if (graphemeSegmenter) {
+    let end = 0;
+    for (const { segment, index } of graphemeSegmenter.segment(value)) {
+      if (index + segment.length > budget) break;
+      end = index + segment.length;
+    }
+    return end;
+  }
+  let end = Math.min(budget, value.length);
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  else if (last >= 0xdc00 && last <= 0xdfff) {
+    const prev = value.charCodeAt(end - 2);
+    if (!(prev >= 0xd800 && prev <= 0xdbff)) end -= 1;
+  }
+  return end;
+}
+
 function parseHexColor(value) {
   const text = String(value ?? "").trim();
   const hex = text.startsWith("#") ? text.slice(1) : text;
@@ -12,7 +53,11 @@ function parseHexColor(value) {
 function truncate(text, max = 1024) {
   const value = text == null ? "" : String(text);
   if (value.length <= max) return value || "—";
-  return `${value.slice(0, max - 1)}…`;
+  if (max <= 0) return "";
+  // Reserve one UTF-16 code unit for the ellipsis and never cut inside a
+  // surrogate pair or grapheme cluster: a lone surrogate is invalid JSON and
+  // makes Discord reject the whole embed.
+  return `${value.slice(0, safeSliceEnd(value, max - 1))}…`;
 }
 
 function code(value) {
@@ -90,7 +135,7 @@ function buildEmbed(guildCfg, eventKey, fields, { description, thumbnail, url } 
   const locale = guildCfg.locale;
   const embed = new EmbedBuilder()
     .setColor(color)
-    .setTitle(t(locale, `event.${eventKey}`, {}, guildCfg.extra?.strings));
+    .setTitle(truncate(t(locale, `event.${eventKey}`, {}, guildCfg.extra?.strings), EMBED_STRING_MAX));
   if (guildCfg.showTimestamp !== false) embed.setTimestamp(new Date());
   if (description) embed.setDescription(truncate(description, guildCfg.descMax || 4000));
   if (thumbnail && guildCfg.showThumbnails !== false) embed.setThumbnail(thumbnail);
@@ -102,14 +147,14 @@ function buildEmbed(guildCfg, eventKey, fields, { description, thumbnail, url } 
     const short = name.replace(/^field\./, "");
     if (hidden.has(name) || hidden.has(short)) continue;
     embed.addFields({
-      name: t(locale, name, {}, guildCfg.extra?.strings),
+      name: truncate(t(locale, name, {}, guildCfg.extra?.strings), EMBED_STRING_MAX),
       value: truncate(value, guildCfg.fieldMax || 1024),
       inline: compact,
     });
   }
   const credit = guildCfg.showCredit === false ? null : t(locale, "bot.credit", {}, guildCfg.extra?.strings);
   const footer = [guildCfg.embedFooter, credit].filter(Boolean).join(" · ");
-  if (footer) embed.setFooter({ text: footer.slice(0, guildCfg.footerMax || 2048) });
+  if (footer) embed.setFooter({ text: truncate(footer, guildCfg.footerMax || FOOTER_STRING_MAX) });
   return embed;
 }
 
@@ -188,7 +233,7 @@ function embedToPlain(embed) {
     lines.push(`**${field.name}:** ${field.value}`);
   }
   if (data.footer?.text) lines.push(`_${data.footer.text}_`);
-  return lines.join("\n").slice(0, 1900);
+  return truncate(lines.join("\n"), 1900);
 }
 
 function hasConfigPermission(memberPermissions, processCfg) {
@@ -198,4 +243,4 @@ function hasConfigPermission(memberPermissions, processCfg) {
   return false;
 }
 
-module.exports = { parseHexColor, truncate, code, userTag, channelTag, diff, when, buildEmbed, audit, ignored, inQuietHours, includeOk, embedToPlain, hasConfigPermission };
+module.exports = { EMBED_STRING_MAX, FOOTER_STRING_MAX, uiStringMax, parseHexColor, truncate, code, userTag, channelTag, diff, when, buildEmbed, audit, ignored, inQuietHours, includeOk, embedToPlain, hasConfigPermission };
