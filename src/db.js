@@ -69,6 +69,7 @@ function openDb(filePath) {
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS snapshots_guild ON snapshots (guild_id, created_at);
+    CREATE INDEX IF NOT EXISTS snapshots_created ON snapshots (created_at);
     CREATE TABLE IF NOT EXISTS invites (
       guild_id TEXT NOT NULL,
       code TEXT NOT NULL,
@@ -243,11 +244,31 @@ function openDb(filePath) {
       SELECT message_id FROM snapshots WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?
     )
   `);
-  const expireSnap = db.prepare("DELETE FROM snapshots WHERE created_at < ?");
+  // The created_at index lets this skip a full table scan; delete in chunks so
+  // a large expiry does not hold the SQLite write lock for one long statement.
+  const expireSnap = db.prepare(`
+    DELETE FROM snapshots
+    WHERE rowid IN (SELECT rowid FROM snapshots WHERE created_at < ? LIMIT ?)
+  `);
+  const SNAPSHOT_DELETE_CHUNK = 1000;
+  function pruneSnapshots(ttlMs, now = Date.now()) {
+    const ttl = Number(ttlMs);
+    if (!Number.isFinite(ttl) || ttl <= 0) return 0;
+    // The snapshots table has no guild scope here: a TTL is a global retention
+    // promise, and a guild without recent traffic must still lose old text.
+    const cutoff = now - ttl;
+    let removed = 0;
+    for (;;) {
+      const changes = expireSnap.run(cutoff, SNAPSHOT_DELETE_CHUNK).changes;
+      removed += changes;
+      if (changes < SNAPSHOT_DELETE_CHUNK) break;
+    }
+    return removed;
+  }
   function putSnapshot(row, limit, ttlMs) {
     upsertSnap.run(row.message_id, row.guild_id, row.channel_id, row.author_id, row.author_tag, row.content, row.mention_source ?? null, row.attachments, row.created_at);
     trimSnap.run(row.guild_id, row.guild_id, limit || 2000);
-    if (ttlMs > 0) expireSnap.run(Date.now() - ttlMs);
+    pruneSnapshots(ttlMs);
   }
 
   const queryHistory = db.prepare(`
@@ -371,6 +392,7 @@ function openDb(filePath) {
     pruneHistory,
     queryHistory,
     putSnapshot,
+    pruneSnapshots,
     getSnap,
     upsertInvite,
     listInvites,
