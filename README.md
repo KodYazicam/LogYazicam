@@ -340,7 +340,7 @@ Noisy keys to leave off in production: `messageCreate`, `typingStart`, `presence
 
 These are **not** fake Discord events. They sit on top of the catalog.
 
-**Snapshots** (`SNAPSHOT_ENABLED=false` by default; opt in with `SNAPSHOT_ENABLED=true` or `/log set name:snapshot value:true`): every `messageCreate` stores `{content, author, attachments}` in SQLite (capped by `SNAPSHOT_LIMIT` per guild), even if `messageCreate` logging is off. `messageDelete` fills empty bodies from this table. This stores message text at rest, so it is opt-in; treat `data/` as sensitive and use `SNAPSHOT_TTL_MS` if you need automatic expiry.
+**Snapshots** (`SNAPSHOT_ENABLED=false` by default; opt in with `SNAPSHOT_ENABLED=true` or `/log set name:snapshot value:true`): every `messageCreate` stores `{content, author, attachments}` in SQLite (capped by `SNAPSHOT_LIMIT` per guild), even if `messageCreate` logging is off. `messageDelete` fills empty bodies from this table. This stores message text at rest, so it is opt-in; treat `data/` as sensitive and use `SNAPSHOT_TTL_MS` if you need automatic expiry. Expired snapshots are removed by a background sweep at startup and on a timer (at most hourly, and never less often than the TTL), not only when a new snapshot is written.
 
 **Invite attribution** (`INVITE_TRACK`): on `ready`, on reconnect/resume, on `guildCreate`, and on `inviteCreate` the bot caches invite uses, prunes codes Discord no longer reports for that guild, and removes the row on `inviteDelete`. On `guildMemberAdd` it diffs uses and sets `field.inviter` (`tag (code)`). Needs permission to fetch invites. Vanity / widget joins have no row, and a single-use invite Discord deletes before the join cannot be diffed.
 
@@ -366,7 +366,7 @@ logyazicam restore ./backups/logyazicam-2026-11-13.sqlite --force
 
 **Docker:** see [Docker Compose (one command)](#docker-compose-one-command).
 
-**Snapshot TTL / bots:** `SNAPSHOT_TTL_MS` drops old rows; `SNAPSHOT_BOTS=false` (default) skips bot messages in the cache.
+**Snapshot TTL / bots:** `SNAPSHOT_TTL_MS` drops old rows on write and on a background sweep (at most hourly, capped by the TTL); `SNAPSHOT_BOTS=false` (default) skips bot messages in the cache.
 
 **Redaction:** `REDACT_URLS` `REDACT_MENTIONS` `REDACT_EMAILS` `REDACT_INVITES` (all default **false**). Discord/GitHub (classic and fine-grained PATs)/OpenAI/Anthropic/AWS (long-term and temporary access key IDs plus named secret access keys and session tokens)/Stripe/Slack (bot, user, and app-level `xapp-` tokens), Discord webhook URLs, and PEM private keys are always stripped. Credentials embedded in connection-string URLs (`scheme://user:pass@host`) are always removed from the userinfo while the host stays visible. Guild: `/log set name:redact_url value:true`. Per event: `/log event redact`. The same flags also rewrite the `message-<id>.txt` attachment uploaded for long deleted messages, so the file cannot contain a secret the embed hides. Mention redaction covers user, role, and channel mentions in message and automod content; when it is on, the formatter reads the raw message content so names Discord resolved in `cleanContent` are stripped too. Snapshots are written at `messageCreate` time under that event's flags, so deleting an aged-out message shows the content as it was stored. Bot-generated metadata (channel labels, role-change lists, the `mention_on_delete` ping) is not mention-redacted.
 
@@ -606,6 +606,7 @@ All names English. Booleans: `1` `0` `true` `false` `yes` `no` `on` `off`. Numer
 | `HISTORY_LIMIT` | `200` | hot / guild | Per-guild cap; oldest trimmed. |
 | `HISTORY_RETENTION_DAYS` | `0` | hot / guild | Delete rows older than N days. `0` keeps forever. |
 | `HISTORY_PRUNE_MS` | `3600000` | restart | Retention sweep interval. `0` = startup only. |
+| `SNAPSHOT_TTL_MS` | `0` | restart | Delete snapshot rows older than N ms. `0` disables TTL expiry (the count cap still applies). Swept at startup and on a timer capped at one hour; `HISTORY_PRUNE_MS=0` does not disable the snapshot sweep. |
 | `DEFAULT_PAUSED` | `false` | hot | New guilds start paused until `/log set`. |
 | `DEFAULT_PLAIN_TEXT` | `false` | hot | Flatten embeds by default. |
 | `DEFAULT_SHOW_THUMBNAILS` | `true` | hot | Avatars on embeds. |
@@ -1051,7 +1052,7 @@ Not a compliance archive. Rows are `{ eventKey, channelId, at, summary }` e.g. `
 
 Per-event history overrides work in both directions. With guild history off, `/log event history key:messageCreate mode:on` keeps that event's summaries; with guild history on, `mode:off` skips a noisy event without losing the rest of the audit trail. `mode:default` removes the override, and `/log event reset` clears it with the other event overrides.
 
-**Retention:** `HISTORY_RETENTION_DAYS=30` deletes rows older than 30 days at startup and every `HISTORY_PRUNE_MS` (default 1 hour; `0` = startup only). Override per guild with `/log set name:history_days value:30`; `0` keeps forever for that guild. Only `history` rows are touched — routes, ignores, snapshots, and invites stay.
+**Retention:** `HISTORY_RETENTION_DAYS=30` deletes rows older than 30 days at startup and every `HISTORY_PRUNE_MS` (default 1 hour; `0` = startup only). Override per guild with `/log set name:history_days value:30`; `0` keeps forever for that guild. Only `history` rows are touched by the history sweep — routes, ignores, snapshots, and invites stay. When `SNAPSHOT_TTL_MS` is set, expired snapshot rows are deleted by their own background sweep (see the environment table).
 
 ## Read-only dashboard
 

@@ -13,6 +13,12 @@ const { cacheInvites, refreshInviteCache } = require("./inviteCache");
 const commands = require("./commands");
 const { t, reloadLocales } = require("./locales");
 const { parsePrefix, fakeInteraction, canPrefix, PrefixOptionError } = require("./prefix");
+const {
+  pruneAll,
+  pruneSnapshots,
+  historyIntervalMs,
+  snapshotIntervalMs,
+} = require("./retention");
 
 let env = loadEnvFile();
 let processCfg = processConfig(env);
@@ -60,17 +66,40 @@ const restoredDeliveries = dispatch.restorePending();
 
 function runHistoryRetention(reason) {
   try {
-    const { pruneAll } = require("./retention");
     const deleted = pruneAll(db, processCfg);
-    if (deleted > 0) log.info("history retention", reason, `${deleted} row(s) removed`);
+    if (deleted > 0) {
+      log.info("retention", reason, `${deleted} history row(s) removed`);
+    }
   } catch (error) {
-    log.error("history retention", reason, error);
+    log.error("retention", `${reason} history prune`, error);
+  }
+}
+
+function runSnapshotRetention(reason) {
+  try {
+    const snapshots = pruneSnapshots(db, processCfg);
+    if (snapshots > 0) {
+      log.info("retention", reason, `${snapshots} snapshot row(s) removed`);
+    }
+  } catch (error) {
+    log.error("retention", `${reason} snapshot prune`, error);
   }
 }
 
 runHistoryRetention("startup");
-if (processCfg.historyPruneMs > 0) {
-  setInterval(() => runHistoryRetention("interval"), processCfg.historyPruneMs).unref();
+runSnapshotRetention("startup");
+// Snapshot TTL is scheduled independently from history retention: a guild with
+// no new messages must still lose expired text, and HISTORY_PRUNE_MS=0 means
+// history stays startup-only. The snapshot interval is never longer than the
+// configured TTL (and at most one hour), so it may be shorter than the history
+// interval.
+const historyMs = historyIntervalMs(processCfg);
+if (historyMs > 0) {
+  setInterval(() => runHistoryRetention("interval"), historyMs).unref();
+}
+const snapshotMs = snapshotIntervalMs(processCfg);
+if (snapshotMs > 0) {
+  setInterval(() => runSnapshotRetention("interval"), snapshotMs).unref();
 }
 
 if (processCfg.dashboardEnabled) {
