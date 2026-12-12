@@ -1010,6 +1010,9 @@ async function execute(interaction, { db, dispatch, processCfg }) {
   if (group === "channel") {
     if (sub === "set") {
       const channel = interaction.options.getChannel("channel", true);
+      if (!channel) {
+        return interaction.reply({ content: t(locale, "cmd.invalid_option", { name: "channel" }), ephemeral: true });
+      }
       db.setGuild(interaction.guildId, { default_channel: channel.id });
       dispatch.refreshGuild(interaction.guildId);
       return interaction.reply({ content: t(locale, "cmd.channel_set", { channel: `${channel}` }), ephemeral: true });
@@ -1141,6 +1144,9 @@ async function execute(interaction, { db, dispatch, processCfg }) {
   if (sub === "setup") {
     const { applyPack } = require("./packs");
     const channel = interaction.options.getChannel("channel", true);
+    if (!channel) {
+      return interaction.reply({ content: t(locale, "cmd.invalid_option", { name: "channel" }), ephemeral: true });
+    }
     db.setGuild(interaction.guildId, { default_channel: channel.id });
     applyPack(db, interaction.guildId, "quiet", channel.id);
     dispatch.refreshGuild(interaction.guildId);
@@ -1391,12 +1397,17 @@ async function execute(interaction, { db, dispatch, processCfg }) {
     const row = db.ensureGuild(interaction.guildId);
     const extra = db.extraOf(row);
     extra.includeChannels = Array.isArray(extra.includeChannels) ? extra.includeChannels : [];
-    if (sub === "add") {
-      extra.includeChannels.push(interaction.options.getChannel("channel", true).id);
-      extra.includeChannels = [...new Set(extra.includeChannels)];
-    } else if (sub === "remove") {
-      const id = interaction.options.getChannel("channel", true).id;
-      extra.includeChannels = extra.includeChannels.filter((x) => x !== id);
+    if (sub === "add" || sub === "remove") {
+      const channel = interaction.options.getChannel("channel", true);
+      if (!channel) {
+        return interaction.reply({ content: t(locale, "cmd.invalid_option", { name: "channel" }), ephemeral: true });
+      }
+      if (sub === "add") {
+        extra.includeChannels.push(channel.id);
+        extra.includeChannels = [...new Set(extra.includeChannels)];
+      } else {
+        extra.includeChannels = extra.includeChannels.filter((x) => x !== channel.id);
+      }
     } else if (sub === "clear") {
       extra.includeChannels = [];
     } else {
