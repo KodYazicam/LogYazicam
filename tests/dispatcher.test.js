@@ -82,6 +82,7 @@ function setup(options = {}) {
       now: () => clock,
       sleep: async (ms) => {
         sleeps.push(ms);
+        if (options.sleep) await options.sleep(ms);
       },
       createWebhookClient: () => ({
         send: async (payload) => {
@@ -555,6 +556,374 @@ test("drain flushes queued items and reports an empty queue", async () => {
   assert.equal(await h.dispatch.drain({ timeoutMs: 1000, intervalMs: 1 }), 0);
   assert.equal(h.dispatch.metrics.sent, 1);
   assert.equal(h.hookCalls.length, 1);
+});
+
+test("drain persists an item that is still being sent", async () => {
+  const saved = [];
+  let releaseSend;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  const blocked = new Promise((resolve) => {
+    releaseSend = resolve;
+  });
+  const h = setup({
+    queued: false,
+    db: {
+      savePendingDelivery: (item) => {
+        saved.push(item);
+        return item.id;
+      },
+    },
+    send: async (payload) => {
+      markStarted();
+      await blocked;
+      return payload;
+    },
+    cfg: {
+      events: { messageDelete: { on: true, channelId: "c1" } },
+    },
+  });
+
+  await h.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "mid-send" });
+  const tick = h.dispatch.tick();
+  await started;
+
+  // The send is in progress, so the item is no longer at the head of the
+  // queue but it has not been delivered or persisted yet.
+  assert.equal(h.dispatch.queueSize(), 1);
+  const remaining = await h.dispatch.drain({ timeoutMs: 0 });
+  assert.equal(remaining, 1);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].summary, "mid-send");
+
+  releaseSend();
+  await tick;
+  assert.equal(h.dispatch.metrics.sent, 1);
+});
+
+test("drain keeps the production budget for an in-flight send that settles", async () => {
+  const saved = [];
+  const deletes = [];
+  let releaseSend;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  const blocked = new Promise((resolve) => {
+    releaseSend = resolve;
+  });
+  let h;
+  h = setup({
+    queued: false,
+    db: {
+      savePendingDelivery: (item) => {
+        saved.push(item);
+        return item.id;
+      },
+      deletePendingDelivery: (id) => {
+        deletes.push(id);
+        return 1;
+      },
+    },
+    send: async (payload) => {
+      markStarted();
+      await blocked;
+      return payload;
+    },
+    sleep: async (ms) => {
+      h.advance(ms);
+      if (h.sleeps.length === 2) releaseSend();
+    },
+    cfg: {
+      events: { messageDelete: { on: true, channelId: "c1" } },
+    },
+  });
+
+  await h.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "settles" });
+  const tick = h.dispatch.tick();
+  await started;
+  assert.equal(h.dispatch.queueSize(), 1);
+
+  const remaining = await h.dispatch.drain({ timeoutMs: 100, intervalMs: 10 });
+  await tick;
+
+  assert.equal(remaining, 0);
+  assert.equal(saved.length, 0, "a send that settles inside the budget is not persisted");
+  assert.deepEqual(deletes, []);
+  assert.equal(h.dispatch.metrics.sent, 1);
+  assert.ok(h.sleeps.length >= 2, "the production drain loop polled while the send was in flight");
+});
+
+test("drain with the production budget persists an in-flight send and deletes the row after settle", async () => {
+  const saved = [];
+  const deletes = [];
+  let releaseSend;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  const blocked = new Promise((resolve) => {
+    releaseSend = resolve;
+  });
+  let h;
+  h = setup({
+    queued: false,
+    db: {
+      savePendingDelivery: (item) => {
+        saved.push(item);
+        return item.id;
+      },
+      deletePendingDelivery: (id) => {
+        deletes.push(id);
+        return 1;
+      },
+    },
+    send: async (payload) => {
+      markStarted();
+      await blocked;
+      return payload;
+    },
+    sleep: async (ms) => {
+      h.advance(ms);
+    },
+    cfg: {
+      events: { messageDelete: { on: true, channelId: "c1" } },
+    },
+  });
+
+  await h.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "outlives the budget" });
+  const tick = h.dispatch.tick();
+  await started;
+
+  const remaining = await h.dispatch.drain({ timeoutMs: 50, intervalMs: 10 });
+  assert.equal(remaining, 1);
+  assert.equal(saved.length, 1);
+  const id = saved[0].id;
+
+  releaseSend();
+  await tick;
+  assert.equal(h.dispatch.metrics.sent, 1);
+  assert.deepEqual(deletes, [id], "the persisted row is removed once the in-flight send settles");
+});
+
+test("a restart replays an in-flight send that was persisted during shutdown", async () => {
+  const rows = new Map();
+  const db = {
+    savePendingDelivery: (item) => {
+      const { sinksStarted, ...row } = item;
+      rows.set(item.id, {
+        ...row,
+        sinksDone: Boolean(item.sinksDone),
+        retries: Number(item.retries) || 0,
+        retryAt: Number(item.retryAt) || 0,
+        persisted: undefined,
+      });
+      return item.id;
+    },
+    deletePendingDelivery: (id) => (rows.delete(id) ? 1 : 0),
+    listPendingDeliveries: () => [...rows.values()],
+  };
+  let releaseSend;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  const blocked = new Promise((resolve) => {
+    releaseSend = resolve;
+  });
+  const cfg = {
+    events: { messageDelete: { on: true, channelId: "c1" } },
+  };
+
+  const first = setup({
+    queued: false,
+    db,
+    send: async (payload) => {
+      markStarted();
+      await blocked;
+      return payload;
+    },
+    cfg,
+  });
+  await first.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "replay me" });
+  const firstTick = first.dispatch.tick();
+  await started;
+  assert.equal(await first.dispatch.drain({ timeoutMs: 0 }), 1);
+  assert.equal(rows.size, 1);
+
+  // The first process exits with the send still blocked; the row is the only
+  // remaining copy of the event.
+  const second = setup({ queued: false, db, cfg });
+  assert.equal(second.dispatch.restorePending(), 1);
+  await second.dispatch.tick();
+
+  assert.equal(second.dispatch.metrics.sent, 1);
+  assert.equal(rows.size, 0, "the replayed delivery removes the row");
+
+  releaseSend();
+  await firstTick;
+});
+
+test("a retryable failure after the shutdown persist refreshes the pending row", async () => {
+  const saved = [];
+  let releaseSend;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  const blocked = new Promise((resolve) => {
+    releaseSend = resolve;
+  });
+  const h = setup({
+    queued: false,
+    db: {
+      savePendingDelivery: (item) => {
+        saved.push({
+          ...item,
+          retries: Number(item.retries) || 0,
+          retryAt: Number(item.retryAt) || 0,
+        });
+        return item.id;
+      },
+    },
+    send: async () => {
+      markStarted();
+      await blocked;
+      throw rateLimited();
+    },
+    cfg: {
+      events: { messageDelete: { on: true, channelId: "c1" } },
+    },
+  });
+
+  await h.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "retry after persist" });
+  const [queued] = h.dispatch.queues.get("g1:c1");
+  queued.retries = 2;
+  const tick = h.dispatch.tick();
+  await started;
+
+  assert.equal(await h.dispatch.drain({ timeoutMs: 0 }), 1);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].retries, 2);
+  assert.equal(saved[0].retryAt, 0);
+
+  releaseSend();
+  await tick;
+
+  const refreshed = saved.at(-1);
+  assert.equal(refreshed.retries, 3, "the shutdown row keeps the new attempt count");
+  assert.ok(refreshed.retryAt > 0, "the shutdown row keeps the Retry-After wait");
+  assert.equal(h.dispatch.queues.get("g1:c1").length, 1);
+
+  await h.dispatch.drain({ timeoutMs: 0 });
+  assert.equal(saved.at(-1).retries, 3, "a repeated shutdown does not reset the retry budget");
+  assert.equal(saved.at(-1).retryAt, refreshed.retryAt);
+});
+
+test("a restored retry uses the persisted attempt count against the cap", async () => {
+  const rows = new Map([["p1", makeItem({ id: "p1", retries: 3, retryAt: 0, sinksDone: false })]]);
+  let attempts = 0;
+  const h = setup({
+    queued: false,
+    db: {
+      listPendingDeliveries: () => [...rows.values()],
+      deletePendingDelivery: (id) => (rows.delete(id) ? 1 : 0),
+    },
+    processCfg: { retryMax: 2 },
+    send: async () => {
+      attempts += 1;
+      throw rateLimited();
+    },
+    cfg: {
+      events: { messageDelete: { on: true, channelId: "c1" } },
+    },
+  });
+
+  assert.equal(h.dispatch.restorePending(), 1);
+  await h.dispatch.tick();
+
+  assert.equal(attempts, 1);
+  assert.equal(h.dispatch.metrics.retries, 0, "the restored attempt count already reached the cap");
+  assert.equal(h.dispatch.metrics.dropped, 1);
+  assert.equal(rows.size, 0);
+});
+
+test("a sink-only send persisted mid-flight retries the sink on restart", async (t) => {
+  const rows = new Map();
+  const saved = [];
+  const db = {
+    savePendingDelivery: (item) => {
+      const { sinksStarted, ...rest } = item;
+      const row = {
+        ...rest,
+        sinksDone: Boolean(item.sinksDone),
+        retries: Number(item.retries) || 0,
+        retryAt: Number(item.retryAt) || 0,
+      };
+      saved.push({ ...row });
+      rows.set(item.id, { ...row });
+      return item.id;
+    },
+    deletePendingDelivery: (id) => (rows.delete(id) ? 1 : 0),
+    listPendingDeliveries: () => [...rows.values()],
+  };
+  const received = [];
+  let markFirst;
+  const firstRequest = new Promise((resolve) => {
+    markFirst = resolve;
+  });
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      received.push(JSON.parse(body));
+      if (received.length === 1) {
+        markFirst();
+        return;
+      }
+      res.writeHead(204);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise((resolve, reject) => {
+        server.closeAllConnections();
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  const { port } = server.address();
+  const processCfg = {
+    logSink: "http",
+    httpSinkUrl: `http://127.0.0.1:${port}/sink`,
+  };
+  const cfg = {
+    events: { messageDelete: { on: true, channelId: "c1" } },
+  };
+
+  const first = setup({ queued: false, db, processCfg, cfg });
+  await first.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "sink mid-flight" });
+  first.dispatch.tick();
+  await firstRequest;
+
+  assert.equal(first.dispatch.queueSize(), 1);
+  assert.equal(await first.dispatch.drain({ timeoutMs: 0 }), 1);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].sinksDone, false, "an unsettled sink must stay retryable");
+  assert.equal(rows.size, 1);
+
+  const second = setup({ queued: false, db, processCfg, cfg });
+  assert.equal(second.dispatch.restorePending(), 1);
+  await second.dispatch.tick();
+
+  assert.equal(second.dispatch.metrics.sent, 1);
+  assert.equal(received.length, 2, "the restarted process retried the HTTP sink");
+  assert.equal(rows.size, 0);
 });
 
 test("per-event cooldown zero disables the guild cooldown", async () => {
