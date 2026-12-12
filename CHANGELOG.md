@@ -104,12 +104,13 @@ All notable changes to this project are documented here. The format follows
   embed titles and field names; an empty title made `buildEmbed` throw and the
   dispatcher silently dropped every matching event. Empty `bot.credit` keeps hiding the footer
   credit, and existing empty rows recover without a migration.
-- Discord user tokens for accounts with 2FA enabled (`mfa.` followed by at
-  least 84 base64url characters) are now stripped by the always-on token
-  redaction. The matcher only covered the classic three-part shape, so an MFA
-  token pasted into a logged message reached Discord embeds, the plain/HTTP/file
-  sinks, SQLite history, and the long-message `.txt` attachment in clear text
-  even though the README says Discord token shapes cannot be logged unredacted.
+- Discord user tokens for accounts with 2FA enabled (`mfa.` followed by a
+  base64url body of 84 or more characters) are now stripped by the always-on
+  token redaction. The matcher only covered the classic three-part shape, so an
+  MFA token pasted into a logged message reached Discord embeds, the
+  plain/HTTP/file sinks, SQLite history, and the long-message `.txt` attachment
+  in clear text even though the README says Discord token shapes cannot be
+  logged unredacted.
 
 ## [2.0.0] - 2026-11-12
 
