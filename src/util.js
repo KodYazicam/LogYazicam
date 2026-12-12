@@ -55,6 +55,31 @@ function when(ts, timezone = "UTC") {
   }
 }
 
+function hiddenFieldSet(hiddenFields, eventKey) {
+  const names = [];
+  for (const key of ["*", eventKey]) {
+    const value = hiddenFields?.[key];
+    // Missing and null entries mean "nothing configured" for that key.
+    if (value == null) continue;
+    if (Array.isArray(value)) {
+      names.push(...value.map(String));
+      continue;
+    }
+    // A hand-edited extra_json or older tooling can leave a single name as a
+    // scalar. Treat it as a one-element list instead of silently hiding nothing.
+    if (typeof value === "string") {
+      const name = value.trim();
+      if (name) names.push(name);
+      continue;
+    }
+    // Any other shape is ambiguous. hiddenFields is a privacy filter, so fail
+    // closed: throwing skips the embed (see events.js safe()) instead of
+    // rendering fields the operator may have asked to hide.
+    throw new TypeError(`hiddenFields["${key}"] must be an array of field names`);
+  }
+  return new Set(names);
+}
+
 function buildEmbed(guildCfg, eventKey, fields, { description, thumbnail, url } = {}) {
   const meta = byKey[eventKey] || { color: "info" };
   const slotColor = guildCfg.colors[meta.color] ?? guildCfg.colors.info;
@@ -71,7 +96,7 @@ function buildEmbed(guildCfg, eventKey, fields, { description, thumbnail, url } 
   if (thumbnail && guildCfg.showThumbnails !== false) embed.setThumbnail(thumbnail);
   if (url) embed.setURL(url);
   const compact = guildCfg.embedCompact;
-  const hidden = new Set((guildCfg.hiddenFields?.[eventKey] || guildCfg.hiddenFields?.["*"] || []).map(String));
+  const hidden = hiddenFieldSet(guildCfg.hiddenFields, eventKey);
   for (const [name, value] of fields) {
     if (value == null || value === "") continue;
     const short = name.replace(/^field\./, "");
