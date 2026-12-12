@@ -113,6 +113,7 @@ module.exports = {
   "invite.vanity": "Vanity ({code})",
   "none": "—",
   "unknown": "Unknown",
+  "snapshot.redacted": "Content withheld: snapshot predates mention redaction",
   "yes": "Yes",
   "no": "No",
   "on": "On",

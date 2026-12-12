@@ -5,6 +5,7 @@ const http = require("http");
 const os = require("os");
 const path = require("path");
 const { createDispatcher } = require("../src/dispatcher");
+const { EmbedBuilder, AttachmentBuilder } = require("discord.js");
 
 function makeItem(overrides = {}) {
   return {
@@ -713,6 +714,58 @@ test("a per-event redaction override applies only to that event", async () => {
   const redacted = h.dispatch.queues.get("g1:c1").at(-1);
   assert.match(redacted.content, /\[url\]/);
   assert.doesNotMatch(redacted.content, /https:\/\/example\.com\/ban/);
+});
+
+test("mention_on_delete keeps the generated role ping under mention redaction", async () => {
+  const h = setup({
+    queued: false,
+    cfg: {
+      delivery: "embed",
+      mentionOnDelete: true,
+      mentionRole: "999",
+      extra: { redact: { mention: true } },
+      events: { messageDelete: { on: true, channelId: "c1" } },
+    },
+  });
+
+  await h.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "delete" });
+  const item = h.dispatch.queues.get("g1:c1").at(-1);
+  assert.equal(item.content, "<@&999>");
+});
+
+test("bot-generated embed markup survives mention redaction", async () => {
+  const embed = new EmbedBuilder()
+    .setDescription("<#123>")
+    .addFields({ name: "Roles", value: "<@&999>", inline: false });
+  const h = setup({
+    queued: false,
+    cfg: {
+      delivery: "embed",
+      extra: { redact: { mention: true } },
+      events: { guildMemberRoles: { on: true, channelId: "c1" } },
+    },
+  });
+
+  await h.dispatch.enqueue({ id: "g1" }, "guildMemberRoles", { summary: "roles", embeds: [embed] });
+  const data = h.dispatch.queues.get("g1:c1").at(-1).embeds[0].toJSON();
+  assert.equal(data.description, "<#123>");
+  assert.equal(data.fields[0].value, "<@&999>");
+});
+
+test("text attachments still get mention redaction", async () => {
+  const file = new AttachmentBuilder(Buffer.from("hi <@111> in <#333>"), { name: "message-m1.txt" });
+  const h = setup({
+    queued: false,
+    cfg: {
+      delivery: "embed",
+      extra: { redact: { mention: true } },
+      events: { messageDelete: { on: true, channelId: "c1" } },
+    },
+  });
+
+  await h.dispatch.enqueue({ id: "g1" }, "messageDelete", { summary: "delete", files: [file] });
+  const item = h.dispatch.queues.get("g1:c1").at(-1);
+  assert.equal(item.files[0].attachment.toString("utf8"), "hi [mention] in [mention]");
 });
 
 test("a per-event delivery mode overrides the guild mode", async () => {

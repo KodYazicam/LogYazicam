@@ -546,6 +546,78 @@ test("messageCreate stores mention-redacted content in snapshots", async () => {
 
   assert.equal(h.snapshots.length, 1);
   assert.equal(h.snapshots[0].row.content, "hi [mention], ping [mention] in [mention]");
+  assert.equal(h.snapshots[0].row.mention_source, "hi <@111>, ping <@&222> in <#333>");
+});
+
+test("messageCreate redacts its embed but keeps the channel label", async () => {
+  const h = setup({ cfg: { extra: { redact: { mention: true } } } });
+  const { client, guild, calls } = h;
+  const channel = makeChannel({ guild });
+
+  await fire(client, "messageCreate", makeMessage({
+    guild,
+    channel,
+    content: "hi <@111> in <#333>",
+    cleanContent: "hi @Alice in #general",
+  }));
+
+  const fields = calls[0][2].embeds[0].data.fields;
+  const value = (name) => fields.find((field) => field.name === name)?.value;
+  assert.equal(value("Content"), "hi [mention] in [mention]");
+  assert.equal(value("Channel"), "#general (`c1`)");
+  assert.doesNotMatch(value("Channel"), /\[mention\]/);
+});
+
+test("bot-generated role and channel metadata survives mention redaction", async () => {
+  const h = setup({ cfg: { extra: { redact: { mention: true } } } });
+  const { client, guild, calls } = h;
+  const user = makeUser();
+  const before = makeMember({
+    id: user.id, user, guild, roles: { cache: new Map([["r1", { id: "r1" }]]) },
+  });
+  const after = makeMember({
+    id: user.id, user, guild, roles: { cache: new Map([["r1", { id: "r1" }], ["r2", { id: "r2" }]]) },
+  });
+
+  await fire(client, "guildMemberUpdate", before, after);
+
+  const roleCall = calls.find(([, key]) => key === "guildMemberRoles");
+  const fields = roleCall[2].embeds[0].data.fields;
+  assert.equal(fields.find((field) => field.name === "After").value, "<@&r2>");
+  assert.equal(fields.find((field) => field.name === "Before").value, "—");
+});
+
+test("automod content is mention-redacted while its channel id stays", async () => {
+  const h = setup({ cfg: { extra: { redact: { mention: true } } } });
+  const { client, guild, calls } = h;
+
+  await fire(client, "autoModerationActionExecution", {
+    guild,
+    userId: "u1",
+    ruleId: "rule1",
+    content: "hi <@111> in <#333>",
+    channelId: "c1",
+  });
+
+  const fields = calls[0][2].embeds[0].data.fields;
+  const value = (name) => fields.find((field) => field.name === name)?.value;
+  assert.equal(value("Content"), "hi [mention] in [mention]");
+  assert.equal(value("Channel"), "<#c1>");
+});
+
+test("messageDelete withholds a legacy stored snapshot under mention redaction", async () => {
+  const h = setup({
+    cfg: { extra: { redact: { mention: true } } },
+    snapStore: { m1: { content: "hi @Alice in #general", author_tag: "stored#0001", author_id: "u9" } },
+  });
+  const { client, guild, calls, errors } = h;
+
+  await fire(client, "messageDelete", makeMessage({ guild, content: "", cleanContent: "" }));
+
+  assert.equal(errors.length, 0);
+  const content = calls[0][2].embeds[0].data.fields.find((field) => field.name === "Content").value;
+  assert.doesNotMatch(content, /Alice|general/);
+  assert.match(content, /withheld/);
 });
 
 test("guild, scheduled, automod, audit, soundboard, entitlement, and subscription bindings dispatch", async () => {

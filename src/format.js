@@ -6,12 +6,33 @@ const { flagsFrom, eventRedactFlags, redactText } = require("./redact");
 // `cleanContent` has already resolved <@id>, <@&id> and <#id> to readable
 // names, so mention redaction has nothing left to strip. Read the raw content
 // only when the mention flag is on; otherwise keep the readable form.
-function messageContent(message, flags) {
+function messageSource(message, flags) {
   if (!message) return "";
   const clean = message.cleanContent || message.content || "";
-  if (!flags) return clean;
-  const source = flags.mention ? (message.content || clean) : clean;
-  return redactText(source, flags);
+  if (!flags?.mention) return clean;
+  return message.content || clean;
+}
+
+function messageContent(message, flags) {
+  if (!message) return "";
+  return redactText(messageSource(message, flags), flags);
+}
+
+function rawContent(message) {
+  return message?.content ?? message?.cleanContent ?? "";
+}
+
+// The snapshot stores two forms: `content` is what a delete should show under
+// the `messageCreate` flags, and `mentionSource` keeps the raw mention markup
+// (with the other redactions applied) so a later delete can honour its own
+// mention flag even when the two events disagree. An empty string means the
+// raw message had no mention markup to re-redact.
+function messageMentionSource(message, flags) {
+  if (!message) return "";
+  const raw = message.content;
+  const clean = message.cleanContent || raw || "";
+  if (!raw || raw === clean) return "";
+  return redactText(raw, { ...flags, mention: false });
 }
 
 function messageSnapshot(message, flags) {
@@ -19,6 +40,7 @@ function messageSnapshot(message, flags) {
   return {
     id: message.id,
     content: messageContent(message, flags),
+    mentionSource: messageMentionSource(message, flags),
     author: message.author ? userTag(message.author) : "—",
     authorId: message.author?.id,
     bot: Boolean(message.author?.bot),
@@ -29,6 +51,22 @@ function messageSnapshot(message, flags) {
   };
 }
 
+// Legacy rows (no `mention_source`) were written before this change or by a
+// version that did not keep the raw form. Resolved `@name` / `#name` cannot be
+// matched back to an ID, so fail closed instead of publishing them.
+function storedSnapshotContent(storedSnap, flags, cfg) {
+  const stored = storedSnap.content || "";
+  const source = storedSnap.mention_source;
+  // Without mention redaction, the stored form is the readable one: it may
+  // still hold the names Discord resolved, while `mention_source` keeps raw
+  // `<@id>` markup. Always-on secret redaction still applies.
+  if (!flags?.mention) return redactText(stored, flags);
+  if (source) return redactText(source, flags);
+  if (source === "") return redactText(stored, flags);
+  if (/[@#]/.test(stored)) return t(cfg.locale, "snapshot.redacted");
+  return redactText(stored, flags);
+}
+
 async function formatMessageDelete(oldMessage, client, cfg, processCfg = {}, storedSnap) {
   const message = oldMessage.partial ? await oldMessage.fetch().catch(() => oldMessage) : oldMessage;
   const flags = eventRedactFlags(cfg, "messageDelete", flagsFrom(cfg, processCfg));
@@ -36,7 +74,7 @@ async function formatMessageDelete(oldMessage, client, cfg, processCfg = {}, sto
   if ((!snap.content || snap.content === "") && storedSnap) {
     snap = {
       ...snap,
-      content: redactText(storedSnap.content || snap.content, flags),
+      content: storedSnapshotContent(storedSnap, flags, cfg),
       author: storedSnap.author_tag || snap.author,
       authorId: storedSnap.author_id || snap.authorId,
       attachments: storedSnap.attachments || snap.attachments,
@@ -69,10 +107,20 @@ async function formatMessageDelete(oldMessage, client, cfg, processCfg = {}, sto
 
 async function formatMessageUpdate(oldMessage, newMessage, cfg, processCfg = {}) {
   const flags = eventRedactFlags(cfg, "messageUpdate", flagsFrom(cfg, processCfg));
-  const before = oldMessage.partial ? null : messageSnapshot(oldMessage, flags);
+  const beforeRaw = oldMessage.partial ? null : messageSnapshot(oldMessage);
   const afterMsg = newMessage.partial ? await newMessage.fetch().catch(() => newMessage) : newMessage;
+  const afterRaw = messageSnapshot(afterMsg);
+  // Decide "changed?" on the pre-redaction content so a mention-only, URL-only,
+  // or token-only edit still produces an update log. Redaction is for display.
+  const beforeSource = oldMessage.partial ? null : rawContent(oldMessage);
+  const afterSource = rawContent(afterMsg);
+  if (
+    beforeRaw
+    && beforeSource === afterSource
+    && beforeRaw.attachments === afterRaw.attachments
+  ) return null;
+  const before = beforeRaw ? messageSnapshot(oldMessage, flags) : null;
   const after = messageSnapshot(afterMsg, flags);
-  if (before && before.content === after.content && before.attachments === after.attachments) return null;
   const fields = [
     ["field.author", after.author],
     ["field.channel", channelTag(afterMsg.channel)],
@@ -231,6 +279,7 @@ function namedUpdate(eventKey, name, before, after, cfg) {
 
 module.exports = {
   messageContent,
+  messageMentionSource,
   messageSnapshot,
   formatMessageDelete,
   formatMessageUpdate,

@@ -1,6 +1,7 @@
 const { AuditLogEvent } = require("discord.js");
 const {
   messageContent,
+  messageMentionSource,
   formatMessageDelete,
   formatMessageUpdate,
   formatBulk,
@@ -16,7 +17,7 @@ const {
 } = require("./format");
 const { userTag, channelTag, buildEmbed, audit, diff } = require("./util");
 const { t } = require("./locales");
-const { flagsFrom, eventRedactFlags } = require("./redact");
+const { flagsFrom, eventRedactFlags, redactText } = require("./redact");
 
 function bindEvents(client, { dispatch, processCfg, log }) {
   const safe = (name, fn) => (...args) => {
@@ -522,7 +523,10 @@ function bindEvents(client, { dispatch, processCfg, log }) {
       embeds: [buildEmbed(cfg, "autoModerationActionExecution", [
         ["field.user", exec.userId],
         ["field.rule", exec.ruleId],
-        ["field.content", exec.content || exec.matchedContent],
+        ["field.content", redactText(
+          exec.content || exec.matchedContent || "",
+          eventRedactFlags(cfg, "autoModerationActionExecution", flagsFrom(cfg, processCfg)),
+        )],
         ["field.channel", exec.channelId ? `<#${exec.channelId}>` : null],
       ])],
       userId: exec.userId,
@@ -600,6 +604,7 @@ function bindEvents(client, { dispatch, processCfg, log }) {
       author_id: message.author?.id,
       author_tag: message.author?.tag,
       content: messageContent(message, flags),
+      mention_source: messageMentionSource(message, flags),
       attachments: [...(message.attachments?.values?.() || [])].map((a) => a.url).join("\n"),
       created_at: message.createdTimestamp || Date.now(),
     }, processCfg.snapshotLimit, processCfg.snapshotTtlMs);

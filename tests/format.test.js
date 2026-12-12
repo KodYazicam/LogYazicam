@@ -135,6 +135,7 @@ test("messageSnapshot normalizes message content and attachment state", () => {
   assert.deepEqual(snap, {
     id: "m1",
     content: "hello",
+    mentionSource: "",
     author: "tester#0001 (u1)",
     authorId: "u1",
     bot: false,
@@ -157,6 +158,11 @@ test("messageSnapshot reads raw content only when mention redaction is enabled",
     messageSnapshot(message, { mention: true }).content,
     "hi [mention], ping [mention] in [mention]",
   );
+  assert.equal(
+    messageSnapshot(message, { mention: false }).mentionSource,
+    "hi <@111>, ping <@&222> in <#333>",
+  );
+  assert.equal(messageSnapshot(makeMessage()).mentionSource, "");
 });
 
 test("formatMessageDelete redacts resolved mentions from the embed and attachment", async () => {
@@ -177,6 +183,114 @@ test("formatMessageDelete redacts resolved mentions from the embed and attachmen
     readable.embeds[0].data.fields[2].value,
     "hi @Alice, ping @Moderators in #general",
   );
+});
+
+test("formatMessageDelete redacts the stored raw source under delete flags", async () => {
+  const empty = makeMessage({ content: "", cleanContent: "" });
+  const stored = {
+    content: "hi @Alice, ping @Moderators in #general",
+    mention_source: "hi <@111>, ping <@&222> in <#333>",
+    author_tag: "stored#0001",
+    author_id: "u9",
+    attachments: "",
+  };
+
+  // The row was written while messageCreate had mention redaction off, but the
+  // delete event has it on (per-event override).
+  const cfg = { ...guildCfg(), attachMin: 5, eventRedact: { messageDelete: { mention: true } } };
+  const result = await formatMessageDelete(empty, {}, cfg, {}, stored);
+  const content = result.embeds[0].data.fields[2].value;
+  assert.equal(content, "hi [mention], ping [mention] in [mention]");
+  assert.equal(result.files.length, 1);
+  assert.equal(result.files[0].attachment.toString("utf8"), content);
+});
+
+test("formatMessageDelete prefers the readable snapshot form when mention redaction is off", async () => {
+  const empty = makeMessage({ content: "", cleanContent: "" });
+  const stored = {
+    content: "hi @Alice, ping @Moderators in #general",
+    mention_source: "hi <@111>, ping <@&222> in <#333>",
+    author_tag: "stored#0001",
+    author_id: "u9",
+    attachments: "",
+  };
+
+  const result = await formatMessageDelete(empty, {}, guildCfg(), {}, stored);
+  // Mention redaction is off for this delete, so show the resolved names
+  // rather than the raw `<@id>` source kept for read-time redaction.
+  assert.equal(
+    result.embeds[0].data.fields[2].value,
+    "hi @Alice, ping @Moderators in #general",
+  );
+});
+
+test("formatMessageDelete withholds legacy snapshot names under mention redaction", async () => {
+  const empty = makeMessage({ content: "", cleanContent: "" });
+  const legacy = {
+    content: "hi @Alice, ping @Moderators in #general",
+    author_tag: "stored#0001",
+    author_id: "u9",
+  };
+  const cfg = { ...guildCfg(), attachMin: 5, extra: { redact: { mention: true } } };
+
+  const result = await formatMessageDelete(empty, {}, cfg, {}, legacy);
+  const content = result.embeds[0].data.fields[2].value;
+  assert.doesNotMatch(content, /Alice|Moderators|general/);
+  assert.match(content, /withheld/);
+  assert.equal(result.files.length, 1);
+  assert.equal(result.files[0].attachment.toString("utf8"), content);
+
+  const readable = await formatMessageDelete(empty, {}, guildCfg(), {}, legacy);
+  assert.equal(readable.embeds[0].data.fields[2].value, legacy.content);
+});
+
+test("formatMessageDelete keeps a new snapshot without mention markup", async () => {
+  const empty = makeMessage({ content: "", cleanContent: "" });
+  const stored = { content: "hello @ team", mention_source: "", author_tag: "a" };
+  const cfg = { ...guildCfg(), extra: { redact: { mention: true } } };
+  const result = await formatMessageDelete(empty, {}, cfg, {}, stored);
+  assert.equal(result.embeds[0].data.fields[2].value, "hello @ team");
+});
+
+test("formatBulk redacts mentions in the message lines", () => {
+  const messages = new Map([["m1", makeMessage({
+    content: "hi <@111> in <#333>",
+    cleanContent: "hi @Alice in #general",
+  })]]);
+  const cfg = { ...guildCfg(), extra: { redact: { mention: true } } };
+  const result = formatBulk(messages, makeChannel(), cfg, {});
+  assert.equal(result.embeds[0].data.fields[2].value, "tester#0001: hi [mention] in [mention]");
+});
+
+test("formatMessageUpdate logs mention, URL, and secret-only edits", async () => {
+  const mentionCfg = { ...guildCfg(), extra: { redact: { mention: true } } };
+  const mention = await formatMessageUpdate(
+    makeMessage({ content: "hi <@111>", cleanContent: "hi @Alice" }),
+    makeMessage({ content: "hi <@222>", cleanContent: "hi @Bob" }),
+    mentionCfg,
+  );
+  assert.ok(mention);
+  assert.equal(mention.embeds[0].data.fields[3].value, "hi [mention]");
+
+  const urlCfg = { ...guildCfg(), extra: { redact: { url: true } } };
+  const url = await formatMessageUpdate(
+    makeMessage({ content: "see https://a.test/x" }),
+    makeMessage({ content: "see https://b.test/y" }),
+    urlCfg,
+  );
+  assert.ok(url);
+  assert.equal(url.embeds[0].data.fields[2].value, "see [url]");
+  assert.equal(url.embeds[0].data.fields[3].value, "see [url]");
+
+  const first = `ghp_${"A".repeat(20)}`;
+  const second = `ghp_${"B".repeat(20)}`;
+  const secret = await formatMessageUpdate(
+    makeMessage({ content: `token ${first}` }),
+    makeMessage({ content: `token ${second}` }),
+    guildCfg(),
+  );
+  assert.ok(secret);
+  assert.equal(secret.embeds[0].data.fields[3].value, "token [github-token]");
 });
 
 test("formatMessageDelete builds fields, files, and ignore context", async () => {
