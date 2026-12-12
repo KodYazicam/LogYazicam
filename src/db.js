@@ -259,7 +259,9 @@ function openDb(filePath) {
 
   const upsertInvite = db.prepare(`
     INSERT INTO invites (guild_id, code, uses, inviter_id) VALUES (?, ?, ?, ?)
-    ON CONFLICT(guild_id, code) DO UPDATE SET uses = excluded.uses, inviter_id = excluded.inviter_id
+    ON CONFLICT(guild_id, code) DO UPDATE SET
+      uses = MAX(invites.uses, excluded.uses),
+      inviter_id = COALESCE(excluded.inviter_id, invites.inviter_id)
   `);
   const listInvites = db.prepare("SELECT * FROM invites WHERE guild_id = ?");
   const deleteInvite = db.prepare("DELETE FROM invites WHERE guild_id = ? AND code = ?");
