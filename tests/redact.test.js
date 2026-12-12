@@ -166,6 +166,45 @@ test("always strips temporary AWS access key IDs", () => {
   assert.equal(redactText("ASIA and ASIAABC are words", alwaysOn), "ASIA and ASIAABC are words");
 });
 
+test("always strips Discord MFA user tokens", () => {
+  // Accounts with 2FA enabled receive `mfa.<84 characters>` instead of the
+  // classic three-part token shape. Assembled at runtime so the repository
+  // carries no literal token.
+  const body = "A".repeat(84);
+  const mfa = `mfa.${body}`;
+  assert.equal(redactText(mfa, alwaysOn), "[discord-token]");
+  assert.equal(redactText(`token ${mfa} end`, alwaysOn), "token [discord-token] end");
+
+  // Base64url bodies can end in `-` or `_`; a word boundary would miss `-`.
+  for (const last of ["-", "_"]) {
+    const token = `mfa.${"A".repeat(83)}${last}`;
+    assert.equal(redactText(`token ${token} end`, alwaysOn), "token [discord-token] end", last);
+  }
+
+  // Longer bodies fail closed rather than leaking on a length drift.
+  const long = `mfa.${"A".repeat(85)}`;
+  assert.equal(redactText(`token ${long} end`, alwaysOn), "token [discord-token] end");
+
+  // Glued to an identifier prefix: match the token even without a boundary.
+  assert.equal(redactText(`x_${mfa}`, alwaysOn), "x_[discord-token]");
+
+  // The classic three-part token still redacts alongside the MFA shape.
+  const classic = `${"a".repeat(24)}.${"b".repeat(6)}.${"c".repeat(27)}`;
+  assert.equal(
+    redactText(`classic ${classic} mfa ${mfa}`, alwaysOn),
+    "classic [discord-token] mfa [discord-token]",
+  );
+
+  // Discord tokens belong to the always-on set, not the optional flags.
+  assert.equal(redactText(mfa, off), mfa);
+  // A bare prefix or a short fragment is not a credential.
+  assert.equal(redactText("mfa. is only a prefix", alwaysOn), "mfa. is only a prefix");
+  assert.equal(
+    redactText(`mfa.${"A".repeat(83)}`, alwaysOn),
+    `mfa.${"A".repeat(83)}`,
+  );
+});
+
 test("ordinary text is not changed by always-on token patterns", () => {
   const text = "Deploy at 10:30; ask @ops about sk-learn and AKIA is not a key here.";
   assert.equal(redactText(text, alwaysOn), text);
