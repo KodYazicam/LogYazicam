@@ -10,6 +10,7 @@ const {
   audit,
   inQuietHours,
   hasConfigPermission,
+  buildEmbed,
 } = require("../src/util");
 
 test("code and truncate handle null, backticks, and long values", () => {
@@ -62,4 +63,78 @@ test("hasConfigPermission rejects missing and non-function permission objects", 
     true,
   );
   assert.equal(hasConfigPermission({ has: () => true }, {}), true);
+});
+
+function embedCfg(hiddenFields = {}) {
+  return {
+    locale: "en",
+    colors: { create: 0xffffff, update: 0xffffff, delete: 0xffffff, voice: 0xffffff, member: 0xffffff, mod: 0xffffff, info: 0xffffff },
+    showTimestamp: false,
+    showCredit: false,
+    embedCompact: false,
+    descMax: 4000,
+    fieldMax: 1024,
+    footerMax: 2048,
+    extra: {},
+    hiddenFields,
+  };
+}
+
+function embeddedFieldNames(hiddenFields) {
+  return buildEmbed(embedCfg(hiddenFields), "messageDelete", [
+    ["field.id", "123"],
+    ["field.jump", "https://discord.com/channels/1/2/3"],
+    ["field.author", "tester"],
+  ]).data.fields.map((field) => field.name);
+}
+
+test("hiddenFields wildcard and event list are combined", () => {
+  assert.deepEqual(
+    embeddedFieldNames({ "*": ["id"], messageDelete: ["jump"] }),
+    ["Author"],
+  );
+});
+
+test("an empty event-specific hiddenFields list does not disable the wildcard", () => {
+  assert.deepEqual(
+    embeddedFieldNames({ "*": ["id"], messageDelete: [] }),
+    ["Jump", "Author"],
+  );
+});
+
+test("a scalar wildcard hiddenFields value still hides the field", () => {
+  assert.deepEqual(embeddedFieldNames({ "*": "id" }), ["Jump", "Author"]);
+});
+
+test("a scalar event-specific hiddenFields value still hides the field", () => {
+  assert.deepEqual(embeddedFieldNames({ messageDelete: "jump" }), ["ID", "Author"]);
+});
+
+test("scalar wildcard and event-specific hiddenFields values union", () => {
+  assert.deepEqual(
+    embeddedFieldNames({ "*": "id", messageDelete: "jump" }),
+    ["Author"],
+  );
+});
+
+test("missing, null, and empty hiddenFields hide nothing", () => {
+  assert.deepEqual(embeddedFieldNames(undefined), ["ID", "Jump", "Author"]);
+  assert.deepEqual(embeddedFieldNames(null), ["ID", "Jump", "Author"]);
+  assert.deepEqual(embeddedFieldNames({ "*": null, messageDelete: null }), ["ID", "Jump", "Author"]);
+  assert.deepEqual(embeddedFieldNames({ "*": [], messageDelete: [] }), ["ID", "Jump", "Author"]);
+});
+
+test("non-string malformed hiddenFields fails closed instead of leaking fields", () => {
+  assert.throws(
+    () => embeddedFieldNames({ "*": { id: true } }),
+    /hiddenFields\["\*"\] must be an array of field names/,
+  );
+  assert.throws(
+    () => embeddedFieldNames({ messageDelete: 1 }),
+    /hiddenFields\["messageDelete"\] must be an array of field names/,
+  );
+  assert.throws(
+    () => embeddedFieldNames({ messageDelete: true }),
+    /hiddenFields\["messageDelete"\] must be an array of field names/,
+  );
 });
