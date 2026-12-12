@@ -195,8 +195,12 @@ function createDispatcher({ client, db, processCfg, log, cache, deps = {} }) {
         : null);
 
       const flags = eventRedactFlags(cfg, eventKey, flagsFrom(cfg, processCfg));
-      if (embeds.length) embeds = redactEmbeds(embeds, flags);
-      if (content) content = redactText(content, flags);
+      // Embeds and the delete ping are bot-generated: they carry channel
+      // labels, role lists, and the optional `<@&role>` ping. Message and
+      // automod bodies are mention-redacted where they are built, so do not
+      // strip the bot's own mention markup here.
+      if (embeds.length) embeds = redactEmbeds(embeds, flags, { mentions: false });
+      if (content) content = redactText(content, flags, { mentions: false });
       files = redactFiles(files, flags);
 
       const eventMode = cfg.eventDelivery?.[eventKey];

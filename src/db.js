@@ -64,6 +64,7 @@ function openDb(filePath) {
       author_id TEXT,
       author_tag TEXT,
       content TEXT,
+      mention_source TEXT,
       attachments TEXT,
       created_at INTEGER NOT NULL
     );
@@ -87,6 +88,13 @@ function openDb(filePath) {
     );
     CREATE INDEX IF NOT EXISTS pending_deliveries_created ON pending_deliveries (created_at);
   `);
+
+  // Existing databases predate `mention_source`, which keeps the raw mention
+  // markup so a later delete can redact it under its own event flag.
+  const snapshotColumns = db.prepare("PRAGMA table_info(snapshots)").all();
+  if (!snapshotColumns.some((column) => column.name === "mention_source")) {
+    db.exec("ALTER TABLE snapshots ADD COLUMN mention_source TEXT");
+  }
 
   const ensureGuild = db.prepare(`
     INSERT INTO guilds (id, updated_at) VALUES (?, ?)
@@ -225,9 +233,9 @@ function openDb(filePath) {
   }
 
   const upsertSnap = db.prepare(`
-    INSERT INTO snapshots (message_id, guild_id, channel_id, author_id, author_tag, content, attachments, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(message_id) DO UPDATE SET content = excluded.content, attachments = excluded.attachments
+    INSERT INTO snapshots (message_id, guild_id, channel_id, author_id, author_tag, content, mention_source, attachments, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(message_id) DO UPDATE SET content = excluded.content, mention_source = excluded.mention_source, attachments = excluded.attachments
   `);
   const getSnap = db.prepare("SELECT * FROM snapshots WHERE message_id = ?");
   const trimSnap = db.prepare(`
@@ -237,7 +245,7 @@ function openDb(filePath) {
   `);
   const expireSnap = db.prepare("DELETE FROM snapshots WHERE created_at < ?");
   function putSnapshot(row, limit, ttlMs) {
-    upsertSnap.run(row.message_id, row.guild_id, row.channel_id, row.author_id, row.author_tag, row.content, row.attachments, row.created_at);
+    upsertSnap.run(row.message_id, row.guild_id, row.channel_id, row.author_id, row.author_tag, row.content, row.mention_source ?? null, row.attachments, row.created_at);
     trimSnap.run(row.guild_id, row.guild_id, limit || 2000);
     if (ttlMs > 0) expireSnap.run(Date.now() - ttlMs);
   }

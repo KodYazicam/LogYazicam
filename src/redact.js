@@ -1,3 +1,5 @@
+const MENTION_RE = /<@!?\d+>|<@&\d+>|<#\d+>/g;
+
 const PATTERNS = [
   { kind: "discord-token", re: /[\w-]{24}\.[\w-]{6}\.[\w-]{27,}/g },
   // Accounts with 2FA enabled receive `mfa.<84 characters>` instead of the
@@ -31,7 +33,6 @@ const PATTERNS = [
   { kind: "url", re: /https?:\/\/[^\s<]+/gi },
   { kind: "invite", re: /(?:discord\.gg|discord\.com\/invite)\/[A-Za-z0-9-]+/gi },
   { kind: "email", re: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi },
-  { kind: "mention", re: /<@!?\d+>/g },
 ];
 
 // The optional url pattern only covers http(s), so database and cache DSNs
@@ -39,7 +40,12 @@ const PATTERNS = [
 // userinfo half unconditionally; the host stays readable for operators.
 const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/<>@]*:[^\s/<>@]*@/gi;
 
-function redactText(text, flags) {
+// Mention syntax is the one pattern both users and the bot write: users type
+// `<@id>` in message content, while the bot renders `<#id>` channel labels,
+// `<@&id>` role-change lists, and the optional `mention_on_delete` ping. Only
+// user-authored text may be mention-redacted, so callers choose with
+// `mentions: false` on bot-generated payloads.
+function redactText(text, flags, { mentions = true } = {}) {
   if (!text || !flags) return text;
   let out = String(text);
   for (const { kind, re } of PATTERNS) {
@@ -49,20 +55,20 @@ function redactText(text, flags) {
     out = out.replace(re, `[${kind}]`);
   }
   out = out.replace(URL_CREDENTIALS, "$1[credentials]@");
-  if (flags.mention) out = out.replace(/<@!?\d+>/g, "[user]");
+  if (mentions && flags.mention) out = out.replace(MENTION_RE, "[mention]");
   return out;
 }
 
-function redactEmbeds(embeds, flags) {
+function redactEmbeds(embeds, flags, options) {
   if (!flags || !embeds?.length) return embeds;
   return embeds.map((embed) => {
     const data = typeof embed.toJSON === "function" ? embed.toJSON() : { ...embed };
-    if (data.description) data.description = redactText(data.description, flags);
-    if (data.title) data.title = redactText(data.title, flags);
+    if (data.description) data.description = redactText(data.description, flags, options);
+    if (data.title) data.title = redactText(data.title, flags, options);
     if (data.fields) {
       data.fields = data.fields.map((f) => ({
         ...f,
-        value: redactText(f.value, flags),
+        value: redactText(f.value, flags, options),
       }));
     }
     const { EmbedBuilder } = require("discord.js");
@@ -81,6 +87,8 @@ function redactFiles(files, flags) {
     const buffer = file?.attachment;
     if (!Buffer.isBuffer(buffer) || !/\.txt$/i.test(file.name || "")) return file;
     const text = buffer.toString("utf8");
+    // Text attachments carry the long-message body, which is user content, so
+    // mention redaction applies here.
     const redacted = redactText(text, flags);
     if (redacted === text) return file;
     changed = true;

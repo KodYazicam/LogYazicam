@@ -80,6 +80,33 @@ test("each optional redaction flag works independently", () => {
   assert.doesNotMatch(invite, /discord\.gg\/abc/);
 });
 
+test("mention redaction covers user, role, and channel mentions", () => {
+  const text = "hi <@123> <@!456> <@&789> <#321>";
+  assert.equal(
+    redactText(text, { ...off, mention: true }),
+    "hi [mention] [mention] [mention] [mention]",
+  );
+  assert.equal(redactText(text, off), text);
+});
+
+test("mention redaction can be skipped for bot-generated markup", () => {
+  const flags = { ...off, mention: true };
+  const metadata = "role <@&789> in <#321> for <@123>";
+  assert.equal(redactText(metadata, flags, { mentions: false }), metadata);
+
+  const embed = new EmbedBuilder()
+    .setTitle("Role change")
+    .setDescription("<#321>")
+    .addFields({ name: "Roles", value: "<@&789>" });
+  const [kept] = redactEmbeds([embed], flags, { mentions: false });
+  const data = kept.toJSON();
+  assert.equal(data.description, "<#321>");
+  assert.equal(data.fields[0].value, "<@&789>");
+
+  const [stripped] = redactEmbeds([embed], flags);
+  assert.equal(stripped.toJSON().fields[0].value, "[mention]");
+});
+
 test("invite is redacted when either url or invite is enabled", () => {
   assert.equal(redactText("discord.gg/abc", { ...off, invite: true }), "[invite]");
   assert.equal(redactText("discord.gg/abc", { ...off, url: true }), "[invite]");
