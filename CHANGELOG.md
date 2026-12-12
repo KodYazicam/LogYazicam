@@ -99,6 +99,11 @@ All notable changes to this project are documented here. The format follows
   each bucket first (below-minimum events individually, a full burst as its
   counted embed), then delivers or persists the result through the existing
   `pending_deliveries` path.
+- An empty or whitespace-only `/log string` override for an event title or
+  field label now falls back to the locale pack. Discord rejects zero-length
+  embed titles and field names; an empty title made `buildEmbed` throw and the
+  dispatcher silently dropped every matching event. Empty `bot.credit` keeps hiding the footer
+  credit, and existing empty rows recover without a migration.
 
 ## [2.0.0] - 2026-11-12
 
