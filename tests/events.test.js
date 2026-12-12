@@ -265,20 +265,43 @@ function setup(options = {}) {
   const calls = [];
   const snapshots = [];
   const upserts = [];
+  const deletes = [];
   const errors = [];
   const guild = makeGuild(options.guild);
+  const extraGuilds = options.extraGuilds || [];
+  const guildIds = new Set([guild.id, ...extraGuilds.map((extra) => extra.id)]);
   const cfg = guildCfg(options.cfg);
   const member = makeMember({ id: "u1", guild, user: makeUser() });
   guild.members.cache.set("u1", member);
 
+  const inviteKey = (guildId, code) => `${guildId}\u0000${code}`;
+  const inviteRows = new Map((options.oldInvites || []).map((row) => {
+    const guildId = row.guild_id ?? guild.id;
+    return [inviteKey(guildId, row.code), { ...row, guild_id: guildId }];
+  }));
   const db = {
     getSnap: { get: (id) => options.snapStore?.[id] || null },
     putSnapshot: (row, limit, ttl) => snapshots.push({ row, limit, ttl }),
-    listInvites: { all: () => options.oldInvites || [] },
-    upsertInvite: { run: (...args) => upserts.push(args) },
+    listInvites: {
+      all: (guildId) => [...inviteRows.values()].filter((row) => row.guild_id === guildId),
+    },
+    upsertInvite: {
+      run: (guildId, code, uses, inviterId) => {
+        upserts.push([guildId, code, uses, inviterId]);
+        inviteRows.set(inviteKey(guildId, code), {
+          guild_id: guildId, code, uses, inviter_id: inviterId,
+        });
+      },
+    },
+    deleteInvite: {
+      run: (guildId, code) => {
+        deletes.push([guildId, code]);
+        inviteRows.delete(inviteKey(guildId, code));
+      },
+    },
   };
   const dispatch = {
-    guildCfg: (id) => (id === guild.id ? cfg : null),
+    guildCfg: (id) => (guildIds.has(id) ? cfg : null),
     refreshGuild: () => cfg,
     enqueue: async (...args) => calls.push(args),
     db,
@@ -293,9 +316,12 @@ function setup(options = {}) {
     commandName: "log",
     ...options.processCfg,
   };
-  const client = new FakeClient([guild]);
+  const client = new FakeClient([guild, ...extraGuilds]);
   bindEvents(client, { dispatch, processCfg, log: { error: (...args) => errors.push(args) } });
-  return { client, guild, cfg, member, calls, snapshots, upserts, errors, processCfg };
+  return {
+    client, guild, extraGuilds, cfg, member, calls, snapshots, upserts, deletes,
+    inviteRows, errors, processCfg,
+  };
 }
 
 async function fire(client, name, ...args) {
@@ -426,6 +452,73 @@ test("member, moderation, invite, and derived member updates dispatch", async ()
     "guildMemberNickname", "guildMemberTimeout", "guildMemberRoles",
     "guildMemberPending", "guildMemberBoost", "guildMemberAvatar", "guildMemberUpdate",
   ]);
+  assert.equal(errors.length, 0);
+});
+
+test("an invite created while the bot is online is cached before its first join", async () => {
+  const h = setup({ processCfg: { inviteTrack: true }, oldInvites: [] });
+  const { client, guild, calls, upserts, deletes, errors } = h;
+  const channel = makeChannel({ guild });
+  const creator = makeUser({ id: "creator1", tag: "creator#0001" });
+
+  await fire(client, "inviteCreate", {
+    guild, code: "newinv", channel, inviter: creator, uses: 0, maxUses: 0, expiresTimestamp: null,
+  });
+  assert.deepEqual(upserts, [[guild.id, "newinv", 0, "creator1"]]);
+
+  guild.invites.fetch = async () => new Map([["newinv", {
+    code: "newinv", uses: 1, inviter: creator,
+  }]]);
+  const joiner = makeMember({ id: "u2", user: makeUser({ id: "u2" }), guild });
+  await fire(client, "guildMemberAdd", joiner);
+
+  const add = calls.find(([, key]) => key === "guildMemberAdd");
+  assert.match(JSON.stringify(add[2]), /creator#0001/);
+  assert.equal(errors.length, 0);
+
+  await fire(client, "inviteDelete", { guild, code: "newinv", channel });
+  assert.deepEqual(deletes, [[guild.id, "newinv"]]);
+  assert.equal(errors.length, 0);
+});
+
+test("invite cache rows and deletes stay within their guild", async () => {
+  const guild2 = makeGuild({ id: "g2", name: "Guild Two" });
+  const h = setup({
+    processCfg: { inviteTrack: true },
+    extraGuilds: [guild2],
+    oldInvites: [
+      { guild_id: "g1", code: "shared", uses: 0, inviter_id: "creator1" },
+      { guild_id: "g2", code: "shared", uses: 0, inviter_id: "creator2" },
+    ],
+  });
+  const { client, guild, calls, deletes, inviteRows, errors } = h;
+  const channel = makeChannel({ guild });
+
+  await fire(client, "inviteDelete", { guild, code: "shared", channel });
+  assert.deepEqual(deletes, [[guild.id, "shared"]]);
+  assert.equal(inviteRows.has(`${guild.id}\u0000shared`), false);
+  assert.equal(inviteRows.has(`${guild2.id}\u0000shared`), true);
+
+  const creator2 = makeUser({ id: "creator2", tag: "creator2#0002" });
+  guild2.invites.fetch = async () => new Map([["shared", {
+    code: "shared", uses: 1, inviter: creator2,
+  }]]);
+  await fire(client, "guildMemberAdd", makeMember({
+    id: "u2", user: makeUser({ id: "u2" }), guild: guild2,
+  }));
+  const g2Add = calls.find(([eventGuild, key]) => eventGuild === guild2 && key === "guildMemberAdd");
+  assert.match(JSON.stringify(g2Add[2]), /creator2#0002/);
+
+  // g1's row was deleted, so its live invite has no previous uses baseline even
+  // though Discord now reports a use: the join must fall back to Unknown.
+  guild.invites.fetch = async () => new Map([["shared", {
+    code: "shared", uses: 1, inviter: makeUser({ id: "creator1", tag: "creator1#0001" }),
+  }]]);
+  await fire(client, "guildMemberAdd", makeMember({
+    id: "u3", user: makeUser({ id: "u3" }), guild,
+  }));
+  const g1Add = calls.find(([eventGuild, key]) => eventGuild === guild && key === "guildMemberAdd");
+  assert.match(JSON.stringify(g1Add[2]), /Unknown/);
   assert.equal(errors.length, 0);
 });
 

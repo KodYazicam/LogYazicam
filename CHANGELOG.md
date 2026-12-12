@@ -31,6 +31,16 @@ All notable changes to this project are documented here. The format follows
   exact bytes (folding in any uncheckpointed WAL), checks the schema signature,
   and only then takes the auto-backup and swaps the file, so a rejected file
   leaves the live database byte-identical.
+- An invite created while the bot is online is now written to the invite cache
+  immediately (`inviteCreate`), and its row is removed on `inviteDelete`; the
+  cache previously only filled on `ready` and `guildCreate`. The cache is also
+  refreshed on every `ready` and shard resume, and codes Discord no longer
+  reports for that guild are pruned, so an invite created or deleted while the
+  bot was disconnected does not leave the first join unattributable or a stale
+  row behind. Without a previous row the `guildMemberAdd` diff could not match
+  the new invite, so the first join through it was logged as `Unknown` (or the
+  vanity fallback) while later joins were attributed correctly. Single-use
+  invites Discord deletes before the join still cannot be diffed.
 - Slack app-level tokens (`xapp-…`) are now stripped by the always-on token
   redaction alongside `xox[baprs]-` bot, user, and refresh tokens. The matcher
   only covered the `xox` family, so an app-level token pasted into a logged
